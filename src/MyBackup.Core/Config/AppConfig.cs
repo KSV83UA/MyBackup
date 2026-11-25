@@ -29,6 +29,9 @@ public sealed class AppConfig
     [JsonIgnore] public string WebPasswordFile => Path.Combine(ResolvedDataDirectory, "web-password");
     [JsonIgnore] public string WebKeysDirectory => Path.Combine(ResolvedDataDirectory, "web-keys");
     [JsonIgnore] public string ConfigBackupDirectory => Path.Combine(ResolvedDataDirectory, "config-backups");
+
+    /// <summary>Настройки rclone (подключённые облака и их токены) — рядом с остальными данными службы.</summary>
+    [JsonIgnore] public string RcloneConfigFile => Path.Combine(ResolvedDataDirectory, "rclone.conf");
 }
 
 public sealed class ResticConfig
@@ -36,7 +39,13 @@ public sealed class ResticConfig
     /// <summary>Путь к restic.exe; относительный путь считается от папки программы.</summary>
     public string Executable { get; set; } = "restic.exe";
 
-    /// <summary>Адрес хранилища: rest:https://..., s3:..., sftp:..., D:\repo, \\nas\repo.</summary>
+    /// <summary>Путь к rclone.exe для хранилищ в облачных дисках; относительный путь считается от папки программы.</summary>
+    public string RcloneExecutable { get; set; } = "rclone.exe";
+
+    /// <summary>
+    /// Адрес хранилища: rest:https://..., s3:..., sftp:..., D:\repo, \\nas\repo,
+    /// rclone:gdrive:MyBackup (облако, подключённое командой MyBackup.exe cloud).
+    /// </summary>
     public string Repository { get; set; } = "";
 
     /// <summary>Пароль хранилища. Лучше хранить в виде "dpapi:..." (команда MyBackup protect).</summary>

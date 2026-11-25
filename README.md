@@ -21,8 +21,9 @@
 
 ## Сборка
 
-Нужен .NET 10 SDK и `restic.exe` в `tools\restic\` (скачивается с
-[github.com/restic/restic/releases](https://github.com/restic/restic/releases)).
+Нужен .NET 10 SDK, `restic.exe` в `tools\restic\` (с [github.com/restic/restic/releases](https://github.com/restic/restic/releases))
+и, для хранилища в облачных дисках, `rclone.exe` в `tools\rclone\` (с [rclone.org/downloads](https://rclone.org/downloads/);
+проверено с v1.76.0). Обе программы в git не хранятся.
 
 ```powershell
 dotnet test
@@ -30,7 +31,7 @@ dotnet publish src/MyBackup.Service -c Release -o publish
 ```
 
 В `publish\` получится `MyBackup.exe` (один файл, .NET на сервере ставить не нужно; веб-интерфейс внутри),
-`restic.exe`, `config.example.json` и `install-service.ps1`.
+`restic.exe`, `rclone.exe`, `config.example.json` и `install-service.ps1`.
 
 ## Установка на сервер
 
@@ -134,6 +135,30 @@ restic -r /srv/restic/rdp1c forget --group-by host,tags --keep-daily 7 --keep-we
 
 Также подходят S3 (`s3:https://…`, ключи — в переменных окружения в «Настройки → Хранилище»), SFTP и диск/NAS.
 
+### Google Диск и OneDrive
+
+restic работает с облачными дисками через [rclone](https://rclone.org) — `rclone.exe` лежит рядом с `MyBackup.exe`.
+
+1. На сервере в PowerShell от имени администратора:
+   ```powershell
+   & "C:\Program Files\MyBackup\MyBackup.exe" cloud gdrive      # или: cloud onedrive
+   ```
+   Откроется браузер: войдите в аккаунт и разрешите доступ приложению rclone. Настройки rclone с токеном
+   сохраняются в `C:\ProgramData\MyBackup\rclone.conf` (доступ только у SYSTEM и администраторов).
+2. «Настройки → Хранилище» → «Облачный диск» → «Использовать» (адрес `rclone:gdrive:MyBackup`) → «Сохранить» →
+   «Проверить хранилище» → «Создать хранилище».
+
+Что важно знать:
+- **Google Диск**: rclone получает доступ только к файлам, которые создал сам (`drive.file`), остальное содержимое
+  Диска ему не видно. **OneDrive**: доступ ко всем файлам аккаунта — для копий лучше отдельный аккаунт.
+- Данные шифруются restic до отправки — Google и Microsoft видят только зашифрованные пакеты.
+- Бесплатно Google даёт 15 ГБ, OneDrive — 5 ГБ; для баз 1С обычно нужен платный тариф.
+- Защиты «только добавление» нет: доступ к облаку хранится на сервере, значит с сервера копии можно удалить.
+  Удалённое лежит в корзине облака около 30 дней.
+- У Google Диска лимит загрузки 750 ГБ в сутки и ограничения на частые запросы — первая большая копия может идти медленно.
+- Повторно войти в облако (например, после смены пароля аккаунта): та же команда `cloud gdrive`.
+- Любая команда rclone с этими настройками: `MyBackup.exe rclone about gdrive:` (сколько места занято и свободно).
+
 ## Telegram
 
 1. Создайте бота у [@BotFather](https://t.me/BotFather).
@@ -156,8 +181,10 @@ restic -r /srv/restic/rdp1c forget --group-by host,tags --keep-daily 7 --keep-we
 | `profiles` | Какие профили и папки пользователей будут скопированы |
 | `protect <текст>` | Зашифровать пароль для `config.json` |
 | `web-password` | Задать пароль веб-интерфейса |
+| `cloud gdrive\|onedrive [имя]` | Подключить Google Диск или OneDrive для хранилища (вход через браузер) |
 | `telegram-test` | Проверить бота / узнать `chat_id` |
 | `restic <аргументы>` | Любая команда restic с настройками хранилища |
+| `rclone <аргументы>` | Любая команда rclone с подключёнными облаками |
 
 Ко всем командам можно добавить `--config путь\config.json`.
 

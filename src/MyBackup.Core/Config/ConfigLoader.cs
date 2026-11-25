@@ -112,6 +112,9 @@ public static class ConfigLoader
         if (string.IsNullOrWhiteSpace(c.Restic.Password)) errors.Add("restic.password: не указан пароль хранилища");
         CheckSecret(c.Restic.Repository, "restic.repository", errors);
         CheckSecret(c.Restic.Password, "restic.password", errors);
+        var repository = TryReveal(c.Restic.Repository);
+        if (Restic.Rclone.IsRcloneRepository(repository) && !Restic.Rclone.IsSafeRepository(repository!))
+            errors.Add("restic.repository: облачный диск указывается как rclone:имя_облака:папка (например, rclone:gdrive:MyBackup)");
         foreach (var (key, value) in c.Restic.Environment)
         {
             if (Restic.ResticRunner.IsForbiddenVariable(key))
@@ -155,6 +158,18 @@ public static class ConfigLoader
         foreach (var s in job.Sources.Where(s => s is not (MsSqlSourceConfig or PostgreSqlSourceConfig)))
             if (!string.IsNullOrWhiteSpace(s.EffectiveName) && !sourceNames.Add(s.EffectiveName))
                 errors.Add($"задача {label}: два источника с именем \"{s.EffectiveName}\" — задайте разные имена");
+    }
+
+    private static string? TryReveal(string? value)
+    {
+        try
+        {
+            return Secrets.Reveal(value);
+        }
+        catch (ConfigException)
+        {
+            return null;
+        }
     }
 
     private static void CheckSecret(string? value, string field, List<string> errors)

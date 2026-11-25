@@ -19,6 +19,12 @@ public sealed class ResticSettings
     public int? PackSizeMiB { get; init; }
     public string? Compression { get; init; }
 
+    /// <summary>rclone.exe — для хранилищ вида rclone:облако:путь (Google Диск, OneDrive…).</summary>
+    public string? RcloneExecutable { get; init; }
+
+    /// <summary>Настройки rclone с токенами облаков: в папке данных MyBackup, а не в профиле пользователя.</summary>
+    public string? RcloneConfigFile { get; init; }
+
     public static string ResolveExecutable(string configured)
     {
         var exe = System.Environment.ExpandEnvironmentVariables(configured);
@@ -40,6 +46,8 @@ public sealed class ResticSettings
             Environment = config.Restic.Environment.ToDictionary(kv => kv.Key, kv => Secrets.Reveal(kv.Value)),
             PackSizeMiB = config.Restic.PackSizeMiB,
             Compression = config.Restic.Compression,
+            RcloneExecutable = ResolveExecutable(config.Restic.RcloneExecutable),
+            RcloneConfigFile = config.RcloneConfigFile,
         };
     }
 }
@@ -339,10 +347,23 @@ public sealed class ResticRunner(ResticSettings settings, ILogger logger)
     /// </summary>
     public static bool IsForbiddenVariable(string name) =>
         name.EndsWith("_COMMAND", StringComparison.OrdinalIgnoreCase)
+        // RCLONE_*: параметры облаков (например, RCLONE_SFTP_SSH — внешняя программа) и путь к настройкам rclone.
+        || name.StartsWith("RCLONE_", StringComparison.OrdinalIgnoreCase)
         || name.Equals("RESTIC_PASSWORD", StringComparison.OrdinalIgnoreCase)
         || name.Equals("RESTIC_PASSWORD_FILE", StringComparison.OrdinalIgnoreCase)
         || name.Equals("RESTIC_REPOSITORY", StringComparison.OrdinalIgnoreCase)
         || name.Equals("RESTIC_REPOSITORY_FILE", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Значение «-o rclone.program=…» разбирается дважды: флаг -o — как поле CSV, а сам путь — как командная строка
+    /// оболочки («\» экранирует, пробел разделяет). Поэтому путь берётся в кавычки и пишется через «/» (Windows понимает
+    /// оба разделителя), а всё значение — в кавычки CSV с удвоением внутренних. Иначе C:\Program Files\… не работает.
+    /// </summary>
+    internal static string RcloneProgramOption(string path)
+    {
+        var value = $"rclone.program=\"{path.Replace('\\', '/')}\"";
+        return "\"" + value.Replace("\"", "\"\"") + "\"";
+    }
 
     private ProcessStartInfo CreateStartInfo(IReadOnlyList<string> args, IReadOnlyDictionary<string, string>? extraEnv)
     {
@@ -350,6 +371,18 @@ public sealed class ResticRunner(ResticSettings settings, ILogger logger)
             throw new FileNotFoundException($"Не найден restic: {settings.ExecutablePath}", settings.ExecutablePath);
 
         var psi = new ProcessStartInfo(settings.ExecutablePath);
+        var viaRclone = Rclone.IsRcloneRepository(settings.Repository);
+        if (viaRclone)
+        {
+            // Служба не ищет rclone в PATH: явно указываем программу рядом с MyBackup.
+            if (!Rclone.IsSafeRepository(settings.Repository))
+                throw new InvalidOperationException("адрес хранилища rclone должен быть вида rclone:имя_облака:путь");
+            if (settings.RcloneExecutable is null || !File.Exists(settings.RcloneExecutable))
+                throw new FileNotFoundException($"Не найден rclone: {settings.RcloneExecutable}", settings.RcloneExecutable);
+            psi.ArgumentList.Add("-o");
+            psi.ArgumentList.Add(RcloneProgramOption(settings.RcloneExecutable));
+        }
+
         foreach (var a in args) psi.ArgumentList.Add(a);
 
         foreach (var name in new[] { "RESTIC_PASSWORD_FILE", "RESTIC_PASSWORD_COMMAND", "RESTIC_REPOSITORY_FILE" })
@@ -359,6 +392,9 @@ public sealed class ResticRunner(ResticSettings settings, ILogger logger)
         psi.Environment["RESTIC_PASSWORD"] = settings.Password;
         psi.Environment["RESTIC_PROGRESS_FPS"] = "0.2"; // статус раз в 5 секунд
         if (!string.IsNullOrWhiteSpace(settings.CacheDirectory)) psi.Environment["RESTIC_CACHE_DIR"] = settings.CacheDirectory;
+        foreach (var name in psi.Environment.Keys.Where(k => k.StartsWith("RCLONE_", StringComparison.OrdinalIgnoreCase)).ToList())
+            psi.Environment.Remove(name);
+        if (viaRclone && settings.RcloneConfigFile is not null) psi.Environment["RCLONE_CONFIG"] = settings.RcloneConfigFile;
         foreach (var (k, v) in settings.Environment)
             if (!IsForbiddenVariable(k))
                 psi.Environment[k] = v;

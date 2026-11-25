@@ -20,6 +20,7 @@
     <!-- Лежат рядом с MyBackup.exe, а не внутри него: restic запускается отдельным процессом. -->
     <None Include="config.example.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
     <None Include="..\..\tools\restic\restic.exe" Link="restic.exe" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" Condition="Exists('..\..\tools\restic\restic.exe')" />
+    <None Include="..\..\tools\rclone\rclone.exe" Link="rclone.exe" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" Condition="Exists('..\..\tools\rclone\rclone.exe')" />
     <None Include="..\..\deploy\install-service.ps1" Link="install-service.ps1" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
   </ItemGroup>
 

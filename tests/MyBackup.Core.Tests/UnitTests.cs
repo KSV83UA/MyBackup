@@ -300,6 +300,16 @@ internal static class TestPaths
         return dir?.FullName ?? throw new InvalidOperationException("Не найден корень репозитория (MyBackup.slnx)");
     }
 
+    public static string Rclone
+    {
+        get
+        {
+            var path = Path.Combine(RepoRoot, "tools", "rclone", "rclone.exe");
+            if (!File.Exists(path)) throw new InvalidOperationException($"Для тестов облачного хранилища положите rclone.exe в {path}");
+            return path;
+        }
+    }
+
     public static string Restic
     {
         get

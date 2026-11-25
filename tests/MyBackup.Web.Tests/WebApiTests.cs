@@ -210,6 +210,7 @@ public class WebApiTests
 
         config["serverName"] = "evil";
         config["restic"]!["executable"] = @"C:\Windows\System32\cmd.exe";
+        config["restic"]!["rcloneExecutable"] = @"C:\Windows\System32\cmd.exe";
         config["web"]!["urls"] = new JsonArray("http://0.0.0.0:80");
         config["telegram"]!["apiBaseUrl"] = "https://attacker.example";
         config["restic"]!["environment"]!["RESTIC_PASSWORD_COMMAND"] = "calc.exe";
@@ -219,6 +220,7 @@ public class WebApiTests
         var saved = host.Store.Current;
         Assert.Equal("test-server", saved.ServerName);
         Assert.Equal("restic.exe", saved.Restic.Executable);
+        Assert.Equal("rclone.exe", saved.Restic.RcloneExecutable);
         Assert.Equal(["http://127.0.0.1:8480"], saved.Web.Urls);
         Assert.Equal("https://api.telegram.org", saved.Telegram.ApiBaseUrl);
 

@@ -48,7 +48,7 @@ internal static class Api
 
     /// <summary>Эти настройки из браузера не меняются: от них зависит доступ к самому интерфейсу или что запускается.</summary>
     internal static readonly string[] ReadOnlySettings =
-        ["serverName", "dataDirectory", "web", "restic.executable", "telegram.apiBaseUrl"];
+        ["serverName", "dataDirectory", "web", "restic.executable", "restic.rcloneExecutable", "telegram.apiBaseUrl"];
 
     public static void Map(WebApplication app)
     {
@@ -71,6 +71,7 @@ internal static class Api
         api.MapPost("/discover/mssql", DiscoverMsSqlAsync);
         api.MapPost("/discover/profiles", DiscoverProfiles);
         api.MapGet("/discover/1c-platforms", () => Results.Ok(OneCDumpSource.FindPlatforms()));
+        api.MapGet("/rclone", RcloneInfo);
         api.MapGet("/snapshots", SnapshotsAsync);
         api.MapGet("/snapshots/{id}/ls", SnapshotLsAsync);
         api.MapGet("/snapshots/{id}/download", SnapshotDownloadAsync);
@@ -201,6 +202,27 @@ internal static class Api
         var w = new List<Warning>();
         var restic = ResticSettings.ResolveExecutable(cfg.Restic.Executable);
         if (!File.Exists(restic)) w.Add(new Warning("error", $"Не найден restic: {restic}"));
+        string repository;
+        try
+        {
+            repository = Secrets.Reveal(cfg.Restic.Repository);
+        }
+        catch (ConfigException)
+        {
+            repository = "";
+        }
+
+        if (Rclone.IsRcloneRepository(repository) && Rclone.RemoteName(repository) is { } remote)
+        {
+            var rclone = ResticSettings.ResolveExecutable(cfg.Restic.RcloneExecutable);
+            if (!File.Exists(rclone))
+                w.Add(new Warning("error", $"Хранилище в облаке, но не найден rclone: {rclone}"));
+            else if (!Rclone.ListRemotes(cfg.RcloneConfigFile).Any(r => r.Name.Equals(remote, StringComparison.OrdinalIgnoreCase)))
+                w.Add(new Warning("error",
+                    $"Облако «{remote}» не подключено — на сервере от имени администратора выполните MyBackup.exe cloud gdrive (или cloud onedrive)",
+                    "#/settings/storage"));
+        }
+
         if (cfg.Restic.UseVss && !SystemInfo.IsAdministrator())
             w.Add(new Warning("warn", "VSS недоступен: служба запущена без прав администратора — открытые файлы и базы 1С копируются «на ходу»"));
 
@@ -323,6 +345,7 @@ internal static class Api
         target.DataDirectory = current.DataDirectory;
         target.Web = ConfigLoader.Clone(current).Web;
         target.Restic.Executable = current.Restic.Executable;
+        target.Restic.RcloneExecutable = current.Restic.RcloneExecutable;
         target.Telegram.ApiBaseUrl = current.Telegram.ApiBaseUrl;
     }
 
@@ -425,6 +448,20 @@ internal static class Api
             return Error(e is OperationCanceledException ? "хранилище не ответило за 3 минуты" : e.Message,
                 StatusCodes.Status502BadGateway);
         }
+    }
+
+    /// <summary>Подключённые облачные диски (без токенов) и как подключить новые.</summary>
+    private static IResult RcloneInfo(WebUiContext ctx)
+    {
+        var cfg = ctx.Store.Current;
+        var exe = ResticSettings.ResolveExecutable(cfg.Restic.RcloneExecutable);
+        return Results.Ok(new
+        {
+            found = File.Exists(exe),
+            path = exe,
+            remotes = Rclone.ListRemotes(cfg.RcloneConfigFile),
+            clouds = Rclone.Clouds.Select(c => new { c.Key, c.Title, c.DefaultName }),
+        });
     }
 
     internal static bool IsSnapshotId(string? id) =>

@@ -6,3 +6,4 @@ TestResults/
 publish/
 tools/restic/
 config.local.json
+tools/rclone/

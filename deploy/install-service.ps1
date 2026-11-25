@@ -37,6 +37,9 @@ if ($existing -and $existing.Status -eq 'Running') { Stop-Service $serviceName }
 
 New-Item -ItemType Directory -Force $InstallDir, $dataDir | Out-Null
 Copy-Item (Join-Path $SourceDir 'MyBackup.exe'), (Join-Path $SourceDir 'restic.exe'), (Join-Path $SourceDir 'config.example.json') $InstallDir -Force
+# rclone нужен только для хранилища в Google Диске, OneDrive и других облачных дисках.
+$rclone = Join-Path $SourceDir 'rclone.exe'
+if (Test-Path $rclone) { Copy-Item $rclone $InstallDir -Force }
 
 # Настройки содержат пароли: доступ только у SYSTEM и администраторов.
 icacls $dataDir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null

@@ -26,7 +26,10 @@ internal static class Cli
           protect <текст>      зашифровать пароль для config.json (значение dpapi:...)
           telegram-test        проверить бота; без allowedChatIds — показать chat_id написавших боту
           web-password         задать пароль веб-интерфейса (спросит дважды)
+          cloud gdrive|onedrive [имя]
+                               подключить Google Диск или OneDrive для хранилища (вход через браузер)
           restic <аргументы>   выполнить restic с настройками хранилища (например, restore)
+          rclone <аргументы>   выполнить rclone с подключёнными облаками (например, about gdrive:)
 
         Настройки по умолчанию: %ProgramData%\MyBackup\config.json
         """;
@@ -38,8 +41,9 @@ internal static class Cli
         var rest = new List<string>();
         for (var i = 0; i < args.Length; i++)
         {
-            // У restic нет флага --config, поэтому его можно указывать и после "restic"; -c — только для своих команд.
-            if ((args[i] == "--config" || args[i] == "-c" && command != "restic") && i + 1 < args.Length)
+            // --config после restic/rclone тоже наш (у restic такого флага нет, rclone получает настройки через
+            // переменную окружения); -c — только для своих команд: у restic и rclone это другие флаги.
+            if ((args[i] == "--config" || args[i] == "-c" && command is not ("restic" or "rclone")) && i + 1 < args.Length)
             {
                 configPath = args[++i];
                 continue;
@@ -65,7 +69,9 @@ internal static class Cli
                 "profiles" => Profiles(configPath),
                 "telegram-test" => await TelegramTestAsync(configPath),
                 "web-password" => WebPassword(configPath, rest),
+                "cloud" => await CloudAsync(configPath, rest),
                 "restic" => await ResticPassthroughAsync(configPath, rest),
+                "rclone" => await RclonePassthroughAsync(configPath, rest),
                 _ => Print($"Неизвестная команда: {command}\n\n{Usage}", 2),
             };
         }
@@ -108,6 +114,64 @@ internal static class Cli
             cts.Cancel();
         };
         return cts;
+    }
+
+    private static AppConfig LoadOrDefault(string path) => File.Exists(path) ? ConfigLoader.Load(path) : new AppConfig();
+
+    /// <summary>Подключение облачного диска: rclone открывает браузер для входа и сохраняет токен в папке данных службы.</summary>
+    private static async Task<int> CloudAsync(string path, List<string> rest)
+    {
+        var config = LoadOrDefault(path);
+        var cloud = rest.Count > 0 ? Rclone.FindCloud(rest[0]) : null;
+        if (cloud is null)
+            return Print("Укажите облако: MyBackup.exe cloud gdrive   или   MyBackup.exe cloud onedrive   [имя]", 2);
+
+        var name = rest.Count > 1 ? rest[1] : cloud.DefaultName;
+        if (!Rclone.IsValidRemoteName(name)) return Print("Имя облака: латинские буквы, цифры и знаки _ - .", 2);
+
+        var rclone = ResticSettings.ResolveExecutable(config.Restic.RcloneExecutable);
+        if (!File.Exists(rclone)) return Print($"Не найден rclone: {rclone} — положите rclone.exe рядом с MyBackup.exe", 1);
+
+        Directory.CreateDirectory(config.ResolvedDataDirectory);
+        var exists = Rclone.ListRemotes(config.RcloneConfigFile).Any(r => r.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+        Console.WriteLine($"{cloud.Title}: сейчас откроется браузер — войдите в аккаунт и разрешите доступ приложению rclone.");
+        Console.WriteLine(cloud.Key == "gdrive"
+            ? "rclone получит доступ только к файлам, которые создаст сам, — остальное содержимое Диска ему не видно."
+            : "rclone получит доступ к файлам этого аккаунта OneDrive — для копий лучше завести отдельный аккаунт.");
+        Console.WriteLine();
+
+        var code = await RunRcloneAsync(rclone, config.RcloneConfigFile, Rclone.ConnectArguments(cloud, name, exists));
+        if (code != 0 || !Rclone.ListRemotes(config.RcloneConfigFile).Any(r => r.Name.Equals(name, StringComparison.OrdinalIgnoreCase)))
+            return Print($"Подключить не удалось (код {code}). Запустите PowerShell от имени администратора и повторите.", 1);
+
+        Console.WriteLine();
+        Console.WriteLine($"Готово: {cloud.Title} подключён как «{name}». Адрес хранилища: rclone:{name}:MyBackup");
+        Console.WriteLine("Укажите его в веб-интерфейсе («Настройки → Хранилище» → «Использовать»), сохраните,");
+        Console.WriteLine("затем «Проверить хранилище» → «Создать хранилище».");
+        return 0;
+    }
+
+    private static Task<int> RclonePassthroughAsync(string path, List<string> rest)
+    {
+        var config = LoadOrDefault(path);
+        var rclone = ResticSettings.ResolveExecutable(config.Restic.RcloneExecutable);
+        if (!File.Exists(rclone)) return Task.FromResult(Print($"Не найден rclone: {rclone}", 1));
+        return RunRcloneAsync(rclone, config.RcloneConfigFile, rest);
+    }
+
+    /// <summary>rclone в этой же консоли (вход в облако интерактивный), с настройками из папки данных службы.</summary>
+    private static async Task<int> RunRcloneAsync(string exe, string configFile, IEnumerable<string> args)
+    {
+        var psi = new ProcessStartInfo(exe) { UseShellExecute = false };
+        foreach (var a in args) psi.ArgumentList.Add(a);
+        foreach (var key in psi.Environment.Keys.Where(k => k.StartsWith("RCLONE_", StringComparison.OrdinalIgnoreCase)).ToList())
+            psi.Environment.Remove(key);
+        psi.Environment["RCLONE_CONFIG"] = configFile;
+
+        Console.CancelKeyPress += (_, e) => e.Cancel = true; // Ctrl+C получит сам rclone
+        using var process = Process.Start(psi)!;
+        await process.WaitForExitAsync();
+        return process.ExitCode;
     }
 
     private static int WebPassword(string path, List<string> rest)
@@ -199,7 +263,14 @@ internal static class Cli
             var version = await restic.RunAsync(["version"], CancellationToken.None);
             Console.WriteLine("  ✓ " + version.Stdout.Trim());
 
-            Console.WriteLine($"Хранилище: {restic.Settings.Repository}");
+            Console.WriteLine($"Хранилище: {ConfigMasking.MaskUrl(config.Restic.Repository)}");
+            if (Rclone.IsRcloneRepository(restic.Settings.Repository))
+            {
+                var remote = Rclone.RemoteName(restic.Settings.Repository);
+                var connected = Rclone.ListRemotes(config.RcloneConfigFile).Any(r => r.Name.Equals(remote, StringComparison.OrdinalIgnoreCase));
+                Console.WriteLine(File.Exists(restic.Settings.RcloneExecutable) ? $"  ✓ rclone: {restic.Settings.RcloneExecutable}" : $"  ✗ не найден rclone: {restic.Settings.RcloneExecutable}");
+                Console.WriteLine(connected ? $"  ✓ облако «{remote}» подключено" : $"  ✗ облако «{remote}» не подключено — выполните MyBackup.exe cloud gdrive (или onedrive)");
+            }
             var (exists, error) = await restic.RepositoryExistsAsync(CancellationToken.None);
             Console.WriteLine(exists switch
             {

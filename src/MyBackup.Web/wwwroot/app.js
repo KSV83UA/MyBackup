@@ -1959,6 +1959,37 @@ const saveFirstNotice = () => h('div', { class: 'notice warn small' }, icon('inf
 function settingsStorage(c) {
   const r = c.restic;
   const result = h('div');
+  const repoInput = inText(r, 'repository', { mono: true, placeholder: 'rest:https://user:пароль@backup.example.ru:8000/rdp-1c/' });
+  const cloudBox = h('div', { class: 'stack' }, h('div', { class: 'row muted small' }, spinner(), 'Читаю подключённые облака…'));
+  const exe = '& "C:\\Program Files\\MyBackup\\MyBackup.exe"';
+
+  api('GET', '/api/rclone').then(info => {
+    const using = /^rclone:([^:]+):/i.exec(r.repository || '')?.[1];
+    fill(cloudBox,
+      !info.found ? h('div', { class: 'notice warn small' }, icon('alert', 'sm'), h('span', null, `Не найден rclone: ${info.path} — положите rclone.exe рядом с MyBackup.exe`)) : null,
+      info.remotes.length
+        ? h('div', { class: 'stack tight' }, h('span', { class: 'field-label' }, 'Подключённые облака'),
+          info.remotes.map(rm => {
+            const title = info.clouds.find(x => x.key === rm.type || (x.key === 'gdrive' && rm.type === 'drive'))?.title || rm.type;
+            const address = `rclone:${rm.name}:MyBackup`;
+            return h('div', { class: 'row wrap' }, icon('server', 'sm'), h('b', null, rm.name), h('span', { class: 'muted' }, title),
+              using?.toLowerCase() === rm.name.toLowerCase()
+                ? h('span', { class: 'badge ok' }, icon('check', 'sm'), 'используется')
+                : h('button', {
+                  class: 'btn small', type: 'button', onclick: () => {
+                    r.repository = address;
+                    repoInput.value = address;
+                    markDirty();
+                    toast(`Адрес хранилища: ${address}. Сохраните настройки, затем «Проверить хранилище».`);
+                  },
+                }, 'Использовать'));
+          }))
+        : h('div', { class: 'muted small' }, 'Облака ещё не подключены.'),
+      h('div', { class: 'hint' }, 'Подключить облако: на сервере в PowerShell от имени администратора выполните команду — откроется браузер, войдите в аккаунт и разрешите доступ. Потом обновите эту страницу.'),
+      info.clouds.map(cl => h('div', null, h('span', { class: 'field-label' }, cl.title), h('code', { class: 'block' }, `${exe} cloud ${cl.key}`))),
+      h('div', { class: 'hint' }, 'Google Диск: rclone видит только файлы, которые создал сам. OneDrive: доступ ко всем файлам аккаунта — для копий лучше отдельный аккаунт. ',
+        'Копии зашифрованы до отправки, но удалить их с сервера можно: защиту от шифровальщика даёт только корзина облака (около 30 дней).'));
+  }).catch(e => { if (e.status !== 401) fill(cloudBox, errorBox(e.message)); });
   const check = h('button', {
     class: 'btn', type: 'button', onclick: async () => {
       // Проверка и создание хранилища идут по сохранённым настройкам: иначе хранилище можно создать
@@ -1989,11 +2020,12 @@ function settingsStorage(c) {
 
   return h('div', { class: 'stack' },
     panel('Куда копировать', null,
-      field('Адрес хранилища', inText(r, 'repository', { mono: true, placeholder: 'rest:https://user:пароль@backup.example.ru:8000/rdp-1c/' }),
-        h('span', null, 'rest:https://… — rest-server (рекомендуется, режим «только добавление»); s3:https://…/bucket/папка; sftp:user@host:/путь; D:\\restic-repo или \\\\nas\\backup')),
+      field('Адрес хранилища', repoInput,
+        h('span', null, 'rest:https://… — rest-server (рекомендуется, режим «только добавление»); s3:https://…/bucket/папка; sftp:user@host:/путь; D:\\restic-repo или \\\\nas\\backup; rclone:gdrive:MyBackup — облачный диск')),
       field('Пароль хранилища', inSecret(r, 'password'), 'Шифрует все копии. Храните его отдельно от сервера: без пароля копии не восстановить'),
       h('div', { class: 'row wrap' }, check, h('span', { class: 'hint' }, 'Проверяются сохранённые настройки')),
       result),
+    panel('Облачный диск', 'Google Диск, OneDrive', cloudBox),
     panel('Дополнительно', null,
       inSwitch(r, 'useVss', 'Снимки VSS для открытых файлов', 'Базы 1С и открытые файлы копируются согласованно, без остановки. Нужны права администратора (у службы они есть)'),
       h('div', { class: 'form-grid narrow' },
