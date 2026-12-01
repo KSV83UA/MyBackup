@@ -88,13 +88,18 @@ internal static class Cli
         return code;
     }
 
+    /// <summary>
+    /// Настройки для работы с хранилищем: останавливают только ошибки хранилища, повторов и скорости.
+    /// Остальное (Telegram, веб-интерфейс, другие задачи) выводится как предупреждение.
+    /// </summary>
     private static AppConfig LoadValid(string path)
     {
         var config = ConfigLoader.Load(path);
-        var errors = ConfigLoader.Validate(config);
-        if (errors.Count == 0) return config;
-        foreach (var e in errors) Console.Error.WriteLine("  ✗ " + e);
-        throw new ConfigException($"В настройках {errors.Count} ошибок: {path}");
+        var blocking = ConfigLoader.ValidateStorage(config);
+        foreach (var e in ConfigLoader.Validate(config).Except(blocking)) Console.Error.WriteLine("  ⚠ " + e);
+        if (blocking.Count == 0) return config;
+        foreach (var e in blocking) Console.Error.WriteLine("  ✗ " + e);
+        throw new ConfigException($"В настройках хранилища {blocking.Count} ошибок: {path}");
     }
 
     private static (ResticRunner Restic, Microsoft.Extensions.Logging.ILogger Logger, IDisposable Log) CreateRunner(AppConfig config)
@@ -242,14 +247,17 @@ internal static class Cli
         var config = ConfigLoader.Load(path);
         var errors = ConfigLoader.Validate(config);
         Console.WriteLine($"Настройки: {path}");
-        if (errors.Count > 0)
+        foreach (var e in errors) Console.WriteLine("  ✗ " + e);
+        if (errors.Count == 0) Console.WriteLine("  ✓ ошибок нет");
+
+        // Ошибки Telegram, веб-интерфейса или отдельной задачи не мешают проверить хранилище.
+        if (ConfigLoader.ValidateStorage(config).Count > 0)
         {
-            foreach (var e in errors) Console.WriteLine("  ✗ " + e);
+            Console.WriteLine("Хранилище не проверяется, пока не исправлены ошибки restic, retry или bandwidth выше.");
             return 2;
         }
 
-        Console.WriteLine("  ✓ ошибок нет");
-        var ok = true;
+        var ok = errors.Count == 0;
         var (restic, _, log) = CreateRunner(config);
         using (log)
         {
@@ -288,7 +296,7 @@ internal static class Cli
             {
                 try
                 {
-                    using var tg = new TelegramClient(Secrets.Reveal(config.Telegram.BotToken), config.Telegram.Proxy,
+                    using var tg = new TelegramClient(Secrets.Reveal(config.Telegram.BotToken), Secrets.Reveal(config.Telegram.Proxy),
                         config.Telegram.ApiBaseUrl);
                     var me = await tg.GetMeAsync(CancellationToken.None);
                     Console.WriteLine($"Telegram: ✓ бот @{me?.Username}");
@@ -310,8 +318,19 @@ internal static class Cli
 
             foreach (var job in config.Jobs)
             {
-                var next = Cronos.CronExpression.Parse(job.Schedule).GetNextOccurrence(DateTimeOffset.Now, TimeZoneInfo.Local);
-                Console.WriteLine($"Задача {job.Name}: {(job.Enabled ? $"следующий запуск {next?.ToLocalTime():dd.MM.yyyy HH:mm}" : "отключена")}, источников: {job.Sources.Count}");
+                string when;
+                try
+                {
+                    var next = Cronos.CronExpression.Parse(job.Schedule).GetNextOccurrence(DateTimeOffset.Now, TimeZoneInfo.Local);
+                    when = job.Enabled ? $"следующий запуск {next?.ToLocalTime():dd.MM.yyyy HH:mm}" : "отключена";
+                }
+                catch (Cronos.CronFormatException)
+                {
+                    when = $"неверное расписание «{job.Schedule}»";
+                }
+
+                var blocked = ConfigLoader.ValidateForRun(config, job).Count > 0 ? " — ✗ не будет выполняться (см. ошибки выше)" : "";
+                Console.WriteLine($"Задача {job.Name}: {when}, источников: {job.Sources.Count}{blocked}");
             }
         }
 
@@ -346,6 +365,13 @@ internal static class Cli
         if (job is null)
             return Print($"Укажите задачу: {string.Join(", ", config.Jobs.Select(j => j.Name))}", 2);
 
+        var jobErrors = ConfigLoader.ValidateForRun(config, job);
+        if (jobErrors.Count > 0)
+        {
+            foreach (var e in jobErrors) Console.Error.WriteLine("  ✗ " + e);
+            return Print($"Задачу {job.Name} нельзя выполнить: в её настройках ошибки.", 2);
+        }
+
         var (restic, logger, log) = CreateRunner(config);
         using (log)
         using (var cts = CancelOnCtrlC())
@@ -357,10 +383,18 @@ internal static class Cli
 
             if (config.Telegram.Enabled)
             {
-                using var tg = new TelegramClient(Secrets.Reveal(config.Telegram.BotToken), config.Telegram.Proxy,
-                    config.Telegram.ApiBaseUrl);
-                await new TelegramNotifier(tg, config.Telegram.AllowedChatIds, logger)
-                    .NotifyAsync(ReportFormatter.ToTelegramHtml(report), CancellationToken.None);
+                // Неотправленный отчёт не должен превращать удачную копию в ошибку команды.
+                try
+                {
+                    using var tg = new TelegramClient(Secrets.Reveal(config.Telegram.BotToken), Secrets.Reveal(config.Telegram.Proxy),
+                        config.Telegram.ApiBaseUrl);
+                    await new TelegramNotifier(tg, config.Telegram.AllowedChatIds, logger)
+                        .NotifyAsync(ReportFormatter.ToTelegramHtml(report), CancellationToken.None);
+                }
+                catch (Exception e) when (e is ConfigException or ArgumentException)
+                {
+                    Console.Error.WriteLine($"Отчёт в Telegram не отправлен: {e.Message}");
+                }
             }
 
             return report.Status == UnitStatus.Failed ? 1 : 0;
@@ -425,7 +459,7 @@ internal static class Cli
         if (string.IsNullOrWhiteSpace(config.Telegram.BotToken))
             return Print("Укажите telegram.botToken (токен от @BotFather).", 2);
 
-        using var tg = new TelegramClient(Secrets.Reveal(config.Telegram.BotToken), config.Telegram.Proxy,
+        using var tg = new TelegramClient(Secrets.Reveal(config.Telegram.BotToken), Secrets.Reveal(config.Telegram.Proxy),
             config.Telegram.ApiBaseUrl);
         var me = await tg.GetMeAsync(CancellationToken.None);
         Console.WriteLine($"Бот: @{me?.Username}");

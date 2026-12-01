@@ -94,6 +94,14 @@ public static class ConfigLoader
         return errors;
     }
 
+    /// <summary>Ошибки хранилища, повторов и скорости — без них нельзя ни копировать, ни обращаться к хранилищу.</summary>
+    public static IReadOnlyList<string> ValidateStorage(AppConfig c)
+    {
+        var errors = new List<string>();
+        ValidateEngine(c, errors);
+        return errors;
+    }
+
     /// <summary>
     /// Ошибки, из-за которых задачу нельзя выполнить: хранилище, повторы, скорость и сама задача.
     /// Ошибки Telegram, веб-интерфейса и других задач копированию не мешают.
