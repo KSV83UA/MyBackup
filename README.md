@@ -19,25 +19,14 @@
 Обрыв связи — штатная ситуация: задача повторяется с растущей паузой, restic не передаёт заново уже
 отправленные блоки. После первой полной копии передаются только изменения.
 
-## Сборка
-
-Нужен .NET 10 SDK, `restic.exe` в `tools\restic\` (с [github.com/restic/restic/releases](https://github.com/restic/restic/releases))
-и, для хранилища в облачных дисках, `rclone.exe` в `tools\rclone\` (с [rclone.org/downloads](https://rclone.org/downloads/);
-проверено с v1.76.0). Обе программы в git не хранятся.
-
-```powershell
-dotnet test
-dotnet publish src/MyBackup.Service -c Release -o publish
-```
-
-В `publish\` получится `MyBackup.exe` (один файл, .NET на сервере ставить не нужно; веб-интерфейс внутри),
-`restic.exe`, `rclone.exe`, `config.example.json` и `install-service.ps1`.
-
 ## Установка на сервер
 
-1. Скопируйте папку `publish` на сервер и выполните в PowerShell от администратора:
+1. Скачайте архив `MyBackup-<версия>-win-x64.zip` со страницы
+   [Releases](https://github.com/KSV83UA/MyBackup/releases) и распакуйте, например, в `C:\tmp\MyBackup`.
+   Внутри всё нужное: `MyBackup.exe` (.NET на сервере ставить не нужно), restic, rclone, скрипт установки.
+   Выполните в этой папке в PowerShell от имени администратора:
    ```powershell
-   .\install-service.ps1
+   Get-ChildItem | Unblock-File; Set-ExecutionPolicy -Scope Process Bypass; .\install-service.ps1
    ```
    Скрипт ставит программу в `C:\Program Files\MyBackup`, создаёт `C:\ProgramData\MyBackup\config.json`
    из примера (доступ только у SYSTEM и администраторов), спрашивает пароль веб-интерфейса и запускает службу.
@@ -50,6 +39,33 @@ dotnet publish src/MyBackup.Service -c Release -o publish
 
 Всё то же можно сделать без браузера: заполнить `config.json` вручную (пароли — через `MyBackup.exe protect`)
 и выполнить `check`, `init`, `run` — см. «Команды».
+
+Обновление — так же: новый архив и `install-service.ps1`; настройки, журнал и пароль сохраняются.
+
+## Сборка из исходников
+
+Нужен .NET 10 SDK. Одна команда скачивает restic и rclone (с проверкой контрольных сумм, в git они не хранятся),
+прогоняет тесты и собирает архив в `artifacts\`:
+
+```powershell
+.\deploy\build-release.ps1              # -SkipTests — без тестов
+```
+
+Только скачать restic и rclone в `tools\` (для разработки): `.\deploy\fetch-tools.ps1`.
+Версии и контрольные суммы закреплены в этом скрипте.
+
+### Выпуск версии
+
+Архив в Releases собирает GitHub Actions ([.github/workflows/release.yml](.github/workflows/release.yml)) на своём
+Windows-сервере тем же `build-release.ps1`:
+
+1. Поднимите `<Version>` в `Directory.Build.props`, закоммитьте и отправьте в `main`.
+2. Отправьте тег с той же версией:
+   ```powershell
+   git tag v0.2.2; git push origin v0.2.2
+   ```
+3. Через несколько минут архив, инструкция и его SHA256 появятся в Releases (ход сборки — на вкладке Actions).
+   Если тесты не прошли или тег не совпадает с версией, выпуск не публикуется.
 
 ## Веб-интерфейс
 

@@ -1,0 +1,70 @@
+# Готовый к установке архив в GitHub Releases.
+# Запуск: отправить тег версии, совпадающий с <Version> в Directory.Build.props:
+#   git tag v0.2.2; git push origin v0.2.2
+# Ручной запуск (Actions → Release → Run workflow) собирает архив без публикации — он будет в артефактах запуска.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    env:
+      TAG: ${{ github.ref_name }}
+      IS_TAG: ${{ startsWith(github.ref, 'refs/tags/') }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Версия тега совпадает с версией программы
+        if: env.IS_TAG == 'true'
+        shell: pwsh
+        run: |
+          $version = (Select-Xml -Path Directory.Build.props -XPath '//Version').Node.InnerText
+          if ("v$version" -ne $env:TAG) { throw "Тег $env:TAG не совпадает с версией $version в Directory.Build.props" }
+
+      - name: restic, rclone, тесты, сборка, архив
+        shell: pwsh
+        run: ./deploy/build-release.ps1
+
+      - name: Архив в артефакты запуска
+        uses: actions/upload-artifact@v4
+        with:
+          name: MyBackup-win-x64
+          path: artifacts/*.zip*
+
+      - name: Публикация в Releases
+        if: env.IS_TAG == 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $zip = Get-ChildItem artifacts/*.zip | Select-Object -First 1
+          $hash = (Get-Content "$($zip.FullName).sha256").Split(' ')[0]
+          $notes = @"
+          ## Установка на сервер
+
+          1. Скачайте **$($zip.Name)** и распакуйте, например, в ``C:\tmp\MyBackup``.
+          2. В PowerShell от имени администратора в этой папке:
+             ``````powershell
+             Get-ChildItem | Unblock-File; Set-ExecutionPolicy -Scope Process Bypass; .\install-service.ps1
+             ``````
+          3. Откройте на сервере http://127.0.0.1:8480 и заполните настройки.
+
+          Обновление — так же: настройки, журнал и пароль сохраняются.
+
+          Внутри: MyBackup.exe, restic 0.20.0, rclone 1.76.0, install-service.ps1, config.example.json.
+
+          SHA256 архива: ``$hash``
+          "@
+          Set-Content -Path notes.md -Value $notes -Encoding utf8
+          gh release create $env:TAG $zip.FullName --title "MyBackup $($env:TAG.TrimStart('v'))" --notes-file notes.md
