@@ -208,7 +208,6 @@ public class WebApiTests
         var client = await host.LoggedInAsync();
         var config = (await client.GetFromJsonAsync<JsonObject>("/api/config"))!["config"]!;
 
-        config["serverName"] = "evil";
         config["restic"]!["executable"] = @"C:\Windows\System32\cmd.exe";
         config["restic"]!["rcloneExecutable"] = @"C:\Windows\System32\cmd.exe";
         config["web"]!["urls"] = new JsonArray("http://0.0.0.0:80");
@@ -218,7 +217,6 @@ public class WebApiTests
         var body = await put.Content.ReadFromJsonAsync<JsonObject>();
 
         var saved = host.Store.Current;
-        Assert.Equal("test-server", saved.ServerName);
         Assert.Equal("restic.exe", saved.Restic.Executable);
         Assert.Equal("rclone.exe", saved.Restic.RcloneExecutable);
         Assert.Equal(["http://127.0.0.1:8480"], saved.Web.Urls);
@@ -227,6 +225,28 @@ public class WebApiTests
         // Опасную переменную окружения сохранить можно, но задача с ней не запустится.
         Assert.Contains(body!["errors"]!.AsArray(), e => e!.GetValue<string>().Contains("RESTIC_PASSWORD_COMMAND"));
         Assert.NotEmpty(ConfigLoader.ValidateForRun(saved, saved.Jobs[0]));
+    }
+
+    [Fact]
+    public async Task ServerNameCanBeChangedButMustBeValid()
+    {
+        await using var host = new TestWebHost();
+        var client = await host.LoggedInAsync();
+        var config = (await client.GetFromJsonAsync<JsonObject>("/api/config"))!["config"]!;
+
+        config["serverName"] = "a/b";
+        var bad = await client.PutAsync("/api/config", JsonContent.Create(config));
+        Assert.Equal(HttpStatusCode.BadRequest, bad.StatusCode);
+        Assert.Contains("serverName", await bad.Content.ReadAsStringAsync());
+        Assert.Equal("test-server", host.Store.Current.ServerName);
+
+        config["serverName"] = "  Ферма 1С  ";
+        Assert.Equal(HttpStatusCode.OK, (await client.PutAsync("/api/config", JsonContent.Create(config))).StatusCode);
+        Assert.Equal("Ферма 1С", host.Store.Current.ServerName);
+
+        // Переименование снимков: прежнее название обязательно и не совпадает с текущим.
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync("/api/snapshots/rename-host", new { from = "" })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync("/api/snapshots/rename-host", new { from = "Ферма 1С" })).StatusCode);
     }
 
     [Fact]

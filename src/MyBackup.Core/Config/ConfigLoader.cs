@@ -114,8 +114,26 @@ public static class ConfigLoader
         return errors;
     }
 
+    private const string ForbiddenServerNameChars = "\\/:*?\"<>|";
+
+    /// <summary>
+    /// Название сервера — имя в снимках restic и папка в облаке (MyBackup/название), поэтому
+    /// без символов, недопустимых в именах папок, и без «-» в начале.
+    /// </summary>
+    public static string? ServerNameError(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return "serverName: укажите название сервера";
+        if (name != name.Trim()) return "serverName: без пробелов в начале и в конце";
+        if (name.Length > 64) return "serverName: не длиннее 64 символов";
+        if (name.Any(ch => char.IsControl(ch) || ForbiddenServerNameChars.Contains(ch)))
+            return "serverName: нельзя использовать символы \\ / : * ? \" < > |";
+        if (name[0] is '-' or '.' || name[^1] == '.') return "serverName: не может начинаться с «-» или «.» и заканчиваться точкой";
+        return null;
+    }
+
     private static void ValidateEngine(AppConfig c, List<string> errors)
     {
+        if (ServerNameError(c.ServerName) is { } nameError) errors.Add(nameError);
         if (string.IsNullOrWhiteSpace(c.Restic.Repository)) errors.Add("restic.repository: не указан адрес хранилища");
         if (string.IsNullOrWhiteSpace(c.Restic.Password)) errors.Add("restic.password: не указан пароль хранилища");
         CheckSecret(c.Restic.Repository, "restic.repository", errors);

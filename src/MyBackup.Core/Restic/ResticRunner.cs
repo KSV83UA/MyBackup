@@ -60,7 +60,7 @@ public sealed class ResticRunner(ResticSettings settings, ILogger logger)
     public async Task<ResticBackupResult> BackupAsync(ResticBackupRequest request, int? limitUploadKiB,
         IProgress<ResticStatus>? progress, CancellationToken ct)
     {
-        var args = new List<string> { "backup", "--json", "--host", settings.Host };
+        var args = new List<string> { "backup", "--json", "--host=" + settings.Host };
         foreach (var tag in request.Tags)
         {
             args.Add("--tag");
@@ -190,7 +190,7 @@ public sealed class ResticRunner(ResticSettings settings, ILogger logger)
 
     public async Task<IReadOnlyList<ResticSnapshot>> SnapshotsAsync(IReadOnlyCollection<string>? tags, CancellationToken ct)
     {
-        var args = new List<string> { "snapshots", "--json", "--no-lock", "--host", settings.Host };
+        var args = new List<string> { "snapshots", "--json", "--no-lock", "--host=" + settings.Host };
         if (tags is { Count: > 0 })
         {
             args.Add("--tag");
@@ -200,6 +200,33 @@ public sealed class ResticRunner(ResticSettings settings, ILogger logger)
         var r = await RunAsync(args, ct).ConfigureAwait(false);
         if (!r.Success) throw new InvalidOperationException(r.ErrorMessage ?? ResticJson.DescribeExitCode(r.ExitCode));
         return JsonSerializer.Deserialize<List<ResticSnapshot>>(r.Stdout, ResticJson.Options) ?? [];
+    }
+
+    /// <summary>
+    /// После смены названия сервера: снимки MyBackup, сделанные под прежним названием, переводятся на текущее
+    /// (restic rewrite --new-host --forget). Меняются только записи о снимках, данные не копируются.
+    /// Возвращает число переименованных снимков; если хранилища ещё нет — 0.
+    /// </summary>
+    public async Task<int> RenameHostAsync(string fromHost, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(fromHost) || fromHost == settings.Host)
+            throw new ArgumentException("Прежнее название не указано или совпадает с текущим", nameof(fromHost));
+
+        var (exists, error) = await RepositoryExistsAsync(ct).ConfigureAwait(false);
+        if (exists == false) return 0;
+        if (exists is null) throw new InvalidOperationException("Хранилище недоступно: " + error);
+
+        var list = await RunAsync(["snapshots", "--json", "--no-lock", "--host=" + fromHost, "--tag", "mybackup"], ct, quiet: true)
+            .ConfigureAwait(false);
+        if (!list.Success) throw new InvalidOperationException(list.ErrorMessage ?? ResticJson.DescribeExitCode(list.ExitCode));
+        var count = (JsonSerializer.Deserialize<List<ResticSnapshot>>(list.Stdout, ResticJson.Options) ?? []).Count;
+        if (count == 0) return 0;
+
+        var r = await RunAsync(["rewrite", "--host=" + fromHost, "--tag", "mybackup", "--new-host=" + settings.Host, "--forget"], ct)
+            .ConfigureAwait(false);
+        if (!r.Success) throw new InvalidOperationException(r.ErrorMessage ?? ResticJson.DescribeExitCode(r.ExitCode));
+        logger.LogInformation("Снимки «{From}» переименованы в «{To}»: {Count}", fromHost, settings.Host, count);
+        return count;
     }
 
     /// <summary>Содержимое одной папки снимка (без вложенных).</summary>
@@ -280,7 +307,7 @@ public sealed class ResticRunner(ResticSettings settings, ILogger logger)
     {
         var args = new List<string>
         {
-            "forget", "--host", settings.Host, "--tag", "mybackup", "--group-by", "host,tags",
+            "forget", "--host=" + settings.Host, "--tag", "mybackup", "--group-by", "host,tags",
             "--keep-daily", retention.KeepDaily.ToString(), "--keep-weekly", retention.KeepWeekly.ToString(),
             "--keep-monthly", retention.KeepMonthly.ToString(),
         };

@@ -23,6 +23,8 @@ internal sealed record MsSqlRequest(string? ConnectionString);
 
 internal sealed record ProfilesRequest(List<string>? Folders, List<string>? ExcludeUsers);
 
+internal sealed record RenameHostRequest(string? From);
+
 internal sealed record RunSummary(
     string JobName,
     string Trigger,
@@ -48,7 +50,7 @@ internal static class Api
 
     /// <summary>Эти настройки из браузера не меняются: от них зависит доступ к самому интерфейсу или что запускается.</summary>
     internal static readonly string[] ReadOnlySettings =
-        ["serverName", "dataDirectory", "web", "restic.executable", "restic.rcloneExecutable", "telegram.apiBaseUrl"];
+        ["dataDirectory", "web", "restic.executable", "restic.rcloneExecutable", "telegram.apiBaseUrl"];
 
     public static void Map(WebApplication app)
     {
@@ -75,6 +77,7 @@ internal static class Api
         api.MapGet("/snapshots", SnapshotsAsync);
         api.MapGet("/snapshots/{id}/ls", SnapshotLsAsync);
         api.MapGet("/snapshots/{id}/download", SnapshotDownloadAsync);
+        api.MapPost("/snapshots/rename-host", RenameHostAsync);
         api.MapPost("/repository/check", CheckRepositoryAsync);
         api.MapPost("/repository/init", InitRepositoryAsync);
         api.MapPost("/telegram/test", TelegramTestAsync);
@@ -331,6 +334,11 @@ internal static class Api
         var (merged, mergeErrors) = ConfigMasking.MergeFromClient(incoming, current);
         if (mergeErrors.Count > 0) return Results.Json(new { saved = false, errors = mergeErrors }, statusCode: 400);
 
+        // Название сервера — имя в снимках и папка в облаке: с ошибкой в нём не сохраняем вовсе.
+        merged.ServerName = merged.ServerName?.Trim() ?? "";
+        if (ConfigLoader.ServerNameError(merged.ServerName) is { } nameError)
+            return Results.Json(new { saved = false, errors = new[] { nameError } }, statusCode: 400);
+
         KeepReadOnly(merged, current);
         var result = ctx.Store.Save(merged);
         if (!result.Saved) return Results.Json(new { saved = false, errors = result.Errors }, statusCode: 409);
@@ -341,7 +349,6 @@ internal static class Api
 
     internal static void KeepReadOnly(AppConfig target, AppConfig current)
     {
-        target.ServerName = current.ServerName;
         target.DataDirectory = current.DataDirectory;
         target.Web = ConfigLoader.Clone(current).Web;
         target.Restic.Executable = current.Restic.Executable;
@@ -558,6 +565,28 @@ internal static class Api
         catch (Exception e) when (!http.RequestAborted.IsCancellationRequested)
         {
             return Results.Ok(new { version = (string?)null, exists = (bool?)null, error = e.Message });
+        }
+    }
+
+    /// <summary>После смены названия сервера — перевести снимки с прежнего названия на новое.</summary>
+    private static async Task<IResult> RenameHostAsync(RenameHostRequest req, WebUiContext ctx, HttpContext http)
+    {
+        var from = req.From?.Trim();
+        if (string.IsNullOrEmpty(from)) return Error("Не указано прежнее название");
+        if (from == ctx.Store.Current.ServerName) return Error("Прежнее название совпадает с текущим");
+        if (ctx.Queue.Current is { } running)
+            return Error($"Идёт задача «{running.JobName}» — переименуйте снимки после её окончания", StatusCodes.Status409Conflict);
+
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(http.RequestAborted);
+        cts.CancelAfter(TimeSpan.FromMinutes(5));
+        try
+        {
+            var renamed = await CreateRestic(ctx).RenameHostAsync(from, cts.Token);
+            return Results.Ok(new { renamed });
+        }
+        catch (Exception e) when (!http.RequestAborted.IsCancellationRequested)
+        {
+            return Error("Снимки не переименованы: " + e.Message);
         }
     }
 

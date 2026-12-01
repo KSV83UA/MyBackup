@@ -45,6 +45,11 @@ public static partial class Rclone
 
     public static bool IsValidRemoteName(string name) => RemoteNamePattern().IsMatch(name);
 
+    /// <summary>Папка в облаке: MyBackup/название сервера — несколько серверов в одном облаке не смешиваются.</summary>
+    public static string DefaultFolder(string serverName) => "MyBackup/" + serverName;
+
+    public static string DefaultRepository(string remote, string serverName) => $"{Prefix}{remote}:{DefaultFolder(serverName)}";
+
     /// <summary>Облака из rclone.conf (секции [имя] со строкой type = …); токены не читаются.</summary>
     public static IReadOnlyList<RcloneRemote> ListRemotes(string configFile)
     {

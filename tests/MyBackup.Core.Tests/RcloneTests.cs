@@ -107,7 +107,7 @@ public sealed class RcloneIntegrationTests : IDisposable
 
         var conf = Path.Combine(_root, "rclone.conf");
         File.WriteAllText(conf, "[localtest]\ntype = local\n");
-        var repo = Path.Combine(_root, "cloud", "MyBackup");
+        var repo = Path.Combine(_root, "cloud", "MyBackup", "Ферма 1С"); // папка сервера: кириллица и пробел
         var src = Path.Combine(_root, "src");
         Directory.CreateDirectory(src);
         await File.WriteAllTextAsync(Path.Combine(src, "договор.txt"), "договор");

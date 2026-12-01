@@ -189,8 +189,9 @@ internal static class Cli
         }
 
         Console.WriteLine($"Готово: {cloud.Title} подключён как «{name}».");
-        if (result.DriveUrl is not null) Console.WriteLine($"Копии будут храниться здесь: {result.DriveUrl}/MyBackup");
-        Console.WriteLine($"Адрес хранилища для настроек: rclone:{name}:MyBackup");
+        if (result.DriveUrl is not null) Console.WriteLine($"Копии будут храниться здесь: {result.DriveUrl}/{Rclone.DefaultFolder(config.ServerName)}");
+        Console.WriteLine($"Адрес хранилища для настроек: {Rclone.DefaultRepository(name, config.ServerName)}");
+        Console.WriteLine($"(«{config.ServerName}» — название сервера; поменять его можно в веб-интерфейсе, «Настройки → Хранилище».)");
         Console.WriteLine("В веб-интерфейсе: «Настройки → Хранилище» → «Использовать» → «Сохранить» → «Проверить хранилище».");
         if (reselect)
             Console.WriteLine("Если хранилище поменялось, на новом месте его нужно создать заново («Создать хранилище»).");

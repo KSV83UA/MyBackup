@@ -429,11 +429,18 @@ function updateSaveBar() {
 async function saveConfig(btn) {
   btn.disabled = true;
   try {
+    const oldName = JSON.parse(S.cfgSaved).serverName;
     const r = await api('PUT', '/api/config', S.cfg);
     await ensureConfig(true);
     S.cfgMeta.errors = r.errors;
     if (r.errors.length) toast(`Сохранено. В настройках ${r.errors.length} ошибок — задачи с ошибками не выполняются.`, 'warn', 7000);
     else toast('Настройки сохранены', 'ok');
+    if (oldName && S.cfg.serverName !== oldName) {
+      S.session.serverName = S.cfg.serverName;
+      const brand = $('#brand-server');
+      if (brand) brand.textContent = S.cfg.serverName;
+      renameSnapshots(oldName, S.cfg.serverName);
+    }
     pollNow();
     rerender();
   } catch (e) {
@@ -443,6 +450,32 @@ async function saveConfig(btn) {
   } finally {
     btn.disabled = false;
   }
+}
+
+const psQuote = s => `'${String(s).replace(/'/g, "''")}'`;
+
+/** После смены названия сервера снимки с прежним названием переводятся на новое — иначе они пропадут из списка. */
+function renameSnapshots(from, to) {
+  const body = h('div', { class: 'stack' });
+  const intro = h('p', { style: { margin: '0' } },
+    `Снимки, сделанные под названием «${from}», переводятся на «${to}». Иначе они пропадут из списка снимков и правила хранения перестанут их чистить. Данные заново не копируются.`);
+  const run = async () => {
+    fill(body, intro, h('div', { class: 'row muted' }, spinner(), 'Переименование снимков… (через медленный канал — до пары минут)'));
+    try {
+      const r = await api('POST', '/api/snapshots/rename-host', { from });
+      fill(body, intro, h('div', { class: 'notice ok small' }, icon('check', 'sm'),
+        h('span', null, r.renamed ? `Готово, переименовано снимков: ${r.renamed}.` : 'Снимков под прежним названием нет — переименовывать нечего.')));
+    } catch (e) {
+      if (e.status === 401) return;
+      fill(body, intro, errorBox(e.message),
+        h('div', null, h('button', { class: 'btn primary', type: 'button', onclick: run }, icon('refresh'), 'Повторить')),
+        h('div', { class: 'hint' }, 'Или позже — на сервере в PowerShell от имени администратора:'),
+        h('code', { class: 'block' },
+          `& "C:\\Program Files\\MyBackup\\MyBackup.exe" restic rewrite --host ${psQuote(from)} --new-host ${psQuote(to)} --tag mybackup --forget`));
+    }
+  };
+  modal({ title: 'Название сервера изменено', body });
+  run();
 }
 
 async function discardChanges() {
@@ -1971,12 +2004,13 @@ function settingsStorage(c) {
         ? h('div', { class: 'stack tight' }, h('span', { class: 'field-label' }, 'Подключённые облака'),
           info.remotes.map(rm => {
             const title = info.clouds.find(x => x.key === rm.type || (x.key === 'gdrive' && rm.type === 'drive'))?.title || rm.type;
-            const address = `rclone:${rm.name}:MyBackup`;
             return h('div', { class: 'row wrap' }, icon('server', 'sm'), h('b', null, rm.name), h('span', { class: 'muted' }, title),
               using?.toLowerCase() === rm.name.toLowerCase()
                 ? h('span', { class: 'badge ok' }, icon('check', 'sm'), 'используется')
                 : h('button', {
                   class: 'btn small', type: 'button', onclick: () => {
+                    // Своя папка для каждого сервера: MyBackup/название сервера.
+                    const address = `rclone:${rm.name}:MyBackup/${(c.serverName || '').trim()}`;
                     r.repository = address;
                     repoInput.value = address;
                     markDirty();
@@ -2018,10 +2052,16 @@ function settingsStorage(c) {
     },
   }, icon('refresh'), 'Проверить хранилище');
 
+  const nameInput = inText(c, 'serverName', { placeholder: 'например, RDP-1C' });
+  nameInput.maxLength = 64;
+
   return h('div', { class: 'stack' },
+    panel('Сервер', null,
+      field('Название сервера', nameInput,
+        'Видно в Telegram и в списке снимков. По нему различаются копии разных серверов в одном хранилище, в облаке — своя папка MyBackup/название. После смены снимки с прежним названием переименуются.')),
     panel('Куда копировать', null,
       field('Адрес хранилища', repoInput,
-        h('span', null, 'rest:https://… — rest-server (рекомендуется, режим «только добавление»); s3:https://…/bucket/папка; sftp:user@host:/путь; D:\\restic-repo или \\\\nas\\backup; rclone:gdrive:MyBackup — облачный диск')),
+        h('span', null, 'rest:https://… — rest-server (рекомендуется, режим «только добавление»); s3:https://…/bucket/папка; sftp:user@host:/путь; D:\\restic-repo или \\\\nas\\backup; rclone:onedrive:MyBackup/Сервер — облачный диск')),
       field('Пароль хранилища', inSecret(r, 'password'), 'Шифрует все копии. Храните его отдельно от сервера: без пароля копии не восстановить'),
       h('div', { class: 'row wrap' }, check, h('span', { class: 'hint' }, 'Проверяются сохранённые настройки')),
       result),
@@ -2248,7 +2288,6 @@ function settingsAccess(c) {
   return h('div', { class: 'stack' },
     panel('Служба', 'меняется только в config.json, затем перезапуск службы',
       h('div', { class: 'kv' },
-        kv('Имя сервера в снимках', c.serverName),
         kv('Файл настроек', meta.path),
         kv('Папка данных', meta.dataDirectory),
         kv('Адреса веб-интерфейса', (c.web?.urls || []).join(', ')),
