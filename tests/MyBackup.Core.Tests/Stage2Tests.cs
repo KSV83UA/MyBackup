@@ -98,6 +98,29 @@ public class ConfigMaskingTests
     }
 
     [Fact]
+    public void PlaceholderFromExampleIsShownAsNotSet()
+    {
+        // Свежие настройки из примера: вместо пароля и токена — заготовки «dpapi:ЗАМЕНИТЕ».
+        var current = ConfigLoader.Load(Path.Combine(TestPaths.RepoRoot, "src", "MyBackup.Service", "config.example.json"));
+        var client = ConfigMasking.ForClient(current);
+        Assert.Equal("", client.Restic.Password); // а не «задан»
+        Assert.Equal("", client.Telegram.BotToken);
+
+        // Сохранили, не трогая пароль: заготовка остаётся, и настройки по-прежнему сообщают, что пароль не заполнен.
+        var (kept, errors) = ConfigMasking.MergeFromClient(client, current);
+        Assert.Empty(errors);
+        Assert.Equal(current.Restic.Password, kept.Restic.Password);
+        Assert.Contains(ConfigLoader.Validate(kept), e => e.StartsWith("restic.password") && e.Contains("не заполнено"));
+
+        // Ввели настоящий пароль — он шифруется и отображается как заданный.
+        client.Restic.Password = "настоящий-пароль";
+        var (filled, _) = ConfigMasking.MergeFromClient(client, current);
+        Assert.Equal("настоящий-пароль", Secrets.Reveal(filled.Restic.Password));
+        Assert.Equal(ConfigMasking.Mask, ConfigMasking.ForClient(filled).Restic.Password);
+        Assert.DoesNotContain(ConfigLoader.Validate(filled), e => e.StartsWith("restic.password"));
+    }
+
+    [Fact]
     public void PlainUrlWithoutPasswordIsNotEncrypted()
     {
         var current = new AppConfig();

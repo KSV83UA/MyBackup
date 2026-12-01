@@ -147,14 +147,19 @@ public static partial class ConfigMasking
         _ => MaskConnectionString(stored),
     };
 
-    private static string MaskPlain(string? value) => string.IsNullOrEmpty(value) ? "" : Mask;
+    /// <summary>
+    /// Маска только для значения, которое действительно можно использовать. Заготовка «dpapi:ЗАМЕНИТЕ» из примера
+    /// и пароль, зашифрованный на другом компьютере, показываются пустыми: иначе поле пишет «задан», хотя пароля нет.
+    /// </summary>
+    private static string MaskPlain(string? value) =>
+        string.IsNullOrEmpty(value) || Secrets.IsProtected(value) && SafeReveal(value).Length == 0 ? "" : Mask;
 
     /// <summary>rest:https://user:пароль@host/ → rest:https://user:••••••@host/.</summary>
     public static string MaskUrl(string? value)
     {
         if (string.IsNullOrEmpty(value)) return "";
         var plain = SafeReveal(value);
-        if (plain.Length == 0) return Mask;
+        if (plain.Length == 0) return ""; // не расшифровывается — как не заданный
         var m = UrlPassword().Match(plain);
         return m.Success ? plain[..m.Groups["pw"].Index] + Mask + plain[(m.Groups["pw"].Index + m.Groups["pw"].Length)..] : plain;
     }
@@ -164,7 +169,7 @@ public static partial class ConfigMasking
     {
         if (string.IsNullOrEmpty(value)) return "";
         var plain = SafeReveal(value);
-        if (plain.Length == 0) return Mask;
+        if (plain.Length == 0) return ""; // не расшифровывается — как не заданный
         return ConnPassword().Replace(plain, m => m.Groups["key"].Value + Mask);
     }
 
