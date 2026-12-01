@@ -26,7 +26,7 @@ internal static class Cli
           protect <текст>      зашифровать пароль для config.json (значение dpapi:...)
           telegram-test        проверить бота; без allowedChatIds — показать chat_id написавших боту
           web-password         задать пароль веб-интерфейса (спросит дважды)
-          cloud gdrive|onedrive [имя]
+          cloud gdrive|onedrive [имя] [--relogin] [--client-id ID]
                                подключить Google Диск или OneDrive для хранилища (вход через браузер)
           restic <аргументы>   выполнить restic с настройками хранилища (например, restore)
           rclone <аргументы>   выполнить rclone с подключёнными облаками (например, about gdrive:)
@@ -123,37 +123,121 @@ internal static class Cli
 
     private static AppConfig LoadOrDefault(string path) => File.Exists(path) ? ConfigLoader.Load(path) : new AppConfig();
 
-    /// <summary>Подключение облачного диска: rclone открывает браузер для входа и сохраняет токен в папке данных службы.</summary>
+    /// <summary>
+    /// Подключение облачного диска: пошаговая настройка rclone (вход через браузер, выбор хранилища OneDrive),
+    /// токен сохраняется в папке данных службы. Для подключённого OneDrive — заново выбрать хранилище без входа.
+    /// </summary>
     private static async Task<int> CloudAsync(string path, List<string> rest)
     {
+        var relogin = rest.Remove("--relogin");
+        string? clientId = null;
+        var idIndex = rest.IndexOf("--client-id");
+        if (idIndex >= 0)
+        {
+            if (idIndex + 1 >= rest.Count) return Print("После --client-id укажите идентификатор клиента Google.", 2);
+            clientId = rest[idIndex + 1];
+            rest.RemoveRange(idIndex, 2);
+        }
+
         var config = LoadOrDefault(path);
         var cloud = rest.Count > 0 ? Rclone.FindCloud(rest[0]) : null;
         if (cloud is null)
-            return Print("Укажите облако: MyBackup.exe cloud gdrive   или   MyBackup.exe cloud onedrive   [имя]", 2);
+            return Print("""
+                Укажите облако:
+                  MyBackup.exe cloud gdrive  [имя] [--client-id ID]   Google Диск
+                  MyBackup.exe cloud onedrive [имя] [--relogin]       OneDrive (повторно — заново выбрать хранилище)
+                """, 2);
 
         var name = rest.Count > 1 ? rest[1] : cloud.DefaultName;
         if (!Rclone.IsValidRemoteName(name)) return Print("Имя облака: латинские буквы, цифры и знаки _ - .", 2);
+        if (Console.IsInputRedirected) return Print("Команду нужно запускать в окне PowerShell: rclone может задать вопросы.", 2);
 
         var rclone = ResticSettings.ResolveExecutable(config.Restic.RcloneExecutable);
         if (!File.Exists(rclone)) return Print($"Не найден rclone: {rclone} — положите rclone.exe рядом с MyBackup.exe", 1);
-
         Directory.CreateDirectory(config.ResolvedDataDirectory);
+
+        var extra = new List<string>();
+        if (clientId is not null)
+        {
+            if (cloud.Key != "gdrive") return Print("--client-id нужен только для Google Диска.", 2);
+            Console.Write("Секрет клиента Google (client secret): ");
+            var secret = ReadHidden();
+            if (secret.Length == 0) return Print("Секрет не введён.", 2);
+            extra.AddRange([$"client_id={clientId}", $"client_secret={secret}"]);
+        }
+
         var exists = Rclone.ListRemotes(config.RcloneConfigFile).Any(r => r.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
-        Console.WriteLine($"{cloud.Title}: сейчас откроется браузер — войдите в аккаунт и разрешите доступ приложению rclone.");
+        var reselect = exists && cloud.Key == "onedrive" && !relogin;
+        Console.WriteLine(reselect
+            ? $"{cloud.Title} «{name}» уже подключён — выбираем хранилище заново (без входа)."
+            : $"{cloud.Title}: сейчас откроется браузер — войдите в аккаунт и разрешите доступ приложению rclone.");
         Console.WriteLine(cloud.Key == "gdrive"
             ? "rclone получит доступ только к файлам, которые создаст сам, — остальное содержимое Диска ему не видно."
             : "rclone получит доступ к файлам этого аккаунта OneDrive — для копий лучше завести отдельный аккаунт.");
         Console.WriteLine();
 
-        var code = await RunRcloneAsync(rclone, config.RcloneConfigFile, Rclone.ConnectArguments(cloud, name, exists));
-        if (code != 0 || !Rclone.ListRemotes(config.RcloneConfigFile).Any(r => r.Name.Equals(name, StringComparison.OrdinalIgnoreCase)))
-            return Print($"Подключить не удалось (код {code}). Запустите PowerShell от имени администратора и повторите.", 1);
+        var result = await RcloneConfigurator.RunAsync(rclone, config.RcloneConfigFile, name,
+            Rclone.ConnectArguments(cloud, name, exists, relogin, extra), AskRcloneQuestion, Console.Error.WriteLine,
+            CancellationToken.None);
 
         Console.WriteLine();
-        Console.WriteLine($"Готово: {cloud.Title} подключён как «{name}». Адрес хранилища: rclone:{name}:MyBackup");
-        Console.WriteLine("Укажите его в веб-интерфейсе («Настройки → Хранилище» → «Использовать»), сохраните,");
-        Console.WriteLine("затем «Проверить хранилище» → «Создать хранилище».");
+        if (!result.Success)
+        {
+            Console.WriteLine($"Не получилось: {Fmt.Truncate(result.Error, 600)}");
+            if (reselect) Console.WriteLine($"Если вход устарел, войдите заново: MyBackup.exe cloud onedrive {name} --relogin");
+            return 1;
+        }
+
+        Console.WriteLine($"Готово: {cloud.Title} подключён как «{name}».");
+        if (result.DriveUrl is not null) Console.WriteLine($"Копии будут храниться здесь: {result.DriveUrl}/MyBackup");
+        Console.WriteLine($"Адрес хранилища для настроек: rclone:{name}:MyBackup");
+        Console.WriteLine("В веб-интерфейсе: «Настройки → Хранилище» → «Использовать» → «Сохранить» → «Проверить хранилище».");
+        if (reselect)
+            Console.WriteLine("Если хранилище поменялось, на новом месте его нужно создать заново («Создать хранилище»).");
         return 0;
+    }
+
+    /// <summary>Вопрос rclone, на который нельзя ответить автоматически, — пользователю в консоли.</summary>
+    private static string? AskRcloneQuestion(RcloneQuestionOption option)
+    {
+        Console.WriteLine();
+        switch (option.Name)
+        {
+            case "config_shared_client_id":
+                Console.WriteLine("rclone предупреждает: его общий ключ доступа к Google Диску выводится из эксплуатации");
+                Console.WriteLine("и может перестать работать в 2026 году. Надёжнее создать свой (инструкция:");
+                Console.WriteLine("https://rclone.org/drive/#making-your-own-client-id) и подключить так:");
+                Console.WriteLine("  MyBackup.exe cloud gdrive --client-id <ID клиента>");
+                return Confirm("Всё равно продолжить с общим ключом?") ? "true" : null;
+
+            case "config_drive_ok":
+                Console.WriteLine(option.Help.Trim());
+                Console.WriteLine("Это не «Мои файлы» OneDrive. Если выберете «нет», можно будет выбрать другое хранилище.");
+                return Confirm("Использовать это хранилище?") ? "true" : "false";
+
+            case "config_driveid":
+                Console.WriteLine("Выберите хранилище OneDrive (обычно «OneDrive», а не служебные библиотеки):");
+                break;
+
+            default:
+                Console.WriteLine(option.Help.Trim());
+                break;
+        }
+
+        for (var i = 0; i < option.Examples.Count; i++)
+            Console.WriteLine($"  {i + 1}) {option.Examples[i].Help.Split('\n')[0]}");
+        Console.Write(option.DefaultStr.Length > 0 ? $"Ответ [{option.DefaultStr}]: " : "Ответ: ");
+        var answer = option.IsPassword ? ReadHidden() : Console.ReadLine()?.Trim();
+        if (answer is null) return null;
+        if (answer.Length == 0) return option.DefaultStr.Length > 0 ? option.DefaultStr : null;
+        return int.TryParse(answer, out var n) && n >= 1 && n <= option.Examples.Count ? option.Examples[n - 1].Value : answer;
+    }
+
+    private static bool Confirm(string question)
+    {
+        Console.Write($"{question} [y/n]: ");
+        var answer = Console.ReadLine()?.Trim().ToLowerInvariant();
+        return answer is "y" or "yes" or "д" or "да";
     }
 
     private static Task<int> RclonePassthroughAsync(string path, List<string> rest)

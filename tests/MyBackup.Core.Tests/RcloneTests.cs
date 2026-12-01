@@ -32,9 +32,15 @@ public class RcloneTests
     public void ConnectArguments()
     {
         var gdrive = Rclone.FindCloud("gdrive")!;
+        var onedrive = Rclone.FindCloud("onedrive")!;
         Assert.Equal(["config", "create", "gdrive", "drive", "scope=drive.file"], Rclone.ConnectArguments(gdrive, "gdrive", exists: false));
-        Assert.Equal(["config", "create", "od", "onedrive"], Rclone.ConnectArguments(Rclone.FindCloud("onedrive")!, "od", false));
-        Assert.Equal(["config", "reconnect", "gdrive:"], Rclone.ConnectArguments(gdrive, "gdrive", exists: true));
+        Assert.Equal(["config", "create", "gdrive", "drive", "scope=drive.file", "client_id=id", "client_secret=s"],
+            Rclone.ConnectArguments(gdrive, "gdrive", false, extra: ["client_id=id", "client_secret=s"]));
+        Assert.Equal(["config", "create", "od", "onedrive"], Rclone.ConnectArguments(onedrive, "od", false));
+        // Подключённый OneDrive: заново выбрать хранилище без входа; --relogin — войти заново.
+        Assert.Equal(["config", "update", "od", "config_refresh_token=false"], Rclone.ConnectArguments(onedrive, "od", exists: true));
+        Assert.Equal(["config", "update", "od"], Rclone.ConnectArguments(onedrive, "od", exists: true, relogin: true));
+        Assert.Equal(["config", "update", "gdrive"], Rclone.ConnectArguments(gdrive, "gdrive", exists: true));
     }
 
     [Fact]

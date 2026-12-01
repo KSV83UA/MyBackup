@@ -72,11 +72,18 @@ public static partial class Rclone
     }
 
     /// <summary>
-    /// rclone config create: вход в облако через браузер; на остальные вопросы rclone берёт ответы по умолчанию.
-    /// Для уже подключённого облака — повторный вход (reconnect).
+    /// Первая команда пошаговой настройки (дальше — <see cref="RcloneConfigurator"/>):
+    /// новое облако — create; подключённый OneDrive — заново выбрать хранилище без повторного входа;
+    /// relogin (и Google Диск) — войти заново.
     /// </summary>
-    public static IReadOnlyList<string> ConnectArguments(CloudKind cloud, string name, bool exists) =>
-        exists ? ["config", "reconnect", name + ":"] : ["config", "create", name, cloud.RcloneType, .. cloud.Options];
+    public static IReadOnlyList<string> ConnectArguments(CloudKind cloud, string name, bool exists, bool relogin = false,
+        IReadOnlyList<string>? extra = null)
+    {
+        extra ??= [];
+        if (!exists) return ["config", "create", name, cloud.RcloneType, .. cloud.Options, .. extra];
+        if (cloud.Key == "onedrive" && !relogin) return ["config", "update", name, "config_refresh_token=false", .. extra];
+        return ["config", "update", name, .. extra];
+    }
 
     [GeneratedRegex(@"^rclone:(?<name>[A-Za-z0-9_][A-Za-z0-9_.\-]*):(?!-)", RegexOptions.IgnoreCase)]
     private static partial Regex SafeRepository();
