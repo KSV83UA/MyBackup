@@ -195,7 +195,8 @@ internal static class Api
             waiting = ctx.Queue.Waiting,
             jobs,
             warnings = BuildWarnings(cfg, history),
-            configErrors = ConfigLoader.Validate(cfg),
+            configErrors = ConfigLoader.ValidateBackup(cfg),
+            serviceErrors = ConfigLoader.ValidateServices(cfg),
             recent = history.Take(8).Select(RunSummary.From),
         });
     }
@@ -231,6 +232,8 @@ internal static class Api
 
         if (!cfg.Telegram.Enabled)
             w.Add(new Warning("info", "Уведомления в Telegram выключены", "#/settings/telegram"));
+        else if (!ConfigLoader.TelegramConfigured(cfg))
+            w.Add(new Warning("info", "Telegram не настроен: нет токена бота, отчёты не отправляются", "#/settings/telegram"));
         else if (cfg.Telegram.AllowedChatIds.Count == 0)
             w.Add(new Warning("warn", "Telegram: не разрешён ни один чат — отчёты никуда не отправляются. Напишите боту и разрешите чат в настройках",
                 "#/settings/telegram"));
@@ -308,7 +311,8 @@ internal static class Api
             config = JsonSerializer.SerializeToNode(ConfigMasking.ForClient(cfg), ConfigLoader.WriteOptions),
             path = ctx.Store.FilePath,
             dataDirectory = cfg.ResolvedDataDirectory,
-            errors = ConfigLoader.Validate(cfg),
+            errors = ConfigLoader.ValidateBackup(cfg),
+            serviceErrors = ConfigLoader.ValidateServices(cfg),
             mask = ConfigMasking.Mask,
             readOnly = ReadOnlySettings,
             isAdministrator = SystemInfo.IsAdministrator(),
@@ -344,7 +348,14 @@ internal static class Api
         if (!result.Saved) return Results.Json(new { saved = false, errors = result.Errors }, statusCode: 409);
 
         Log(ctx).LogInformation("Настройки изменены в веб-интерфейсе (прежняя версия: {Backup})", result.BackupPath ?? "—");
-        return Results.Ok(new { saved = true, errors = result.Errors, backupPath = result.BackupPath });
+        var saved = ctx.Store.Current;
+        return Results.Ok(new
+        {
+            saved = true,
+            errors = ConfigLoader.ValidateBackup(saved),
+            serviceErrors = ConfigLoader.ValidateServices(saved),
+            backupPath = result.BackupPath,
+        });
     }
 
     internal static void KeepReadOnly(AppConfig target, AppConfig current)
@@ -615,7 +626,9 @@ internal static class Api
     private static async Task<IResult> TelegramTestAsync(WebUiContext ctx, HttpContext http)
     {
         var client = ctx.Telegram.GetClient();
-        if (client is null) return Error("Telegram выключен или не задан токен — включите и сохраните настройки");
+        if (client is null)
+            return Error(ConfigLoader.ValidateServices(ctx.Store.Current).FirstOrDefault(e => e.StartsWith("telegram.", StringComparison.Ordinal))
+                ?? "Telegram выключен или не задан токен — включите и сохраните настройки");
 
         var cfg = ctx.Store.Current;
         try

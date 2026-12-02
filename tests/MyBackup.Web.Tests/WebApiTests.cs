@@ -173,6 +173,47 @@ public class WebApiTests
     }
 
     [Fact]
+    public async Task TelegramWithoutTokenIsNotAnErrorAndItsErrorsAreSeparate()
+    {
+        await using var host = new TestWebHost();
+        var client = await host.LoggedInAsync();
+        var config = (await client.GetFromJsonAsync<JsonObject>("/api/config"))!["config"]!;
+
+        // Как на сервере после установки из примера 0.2.x: Telegram включён, вместо токена — заготовка.
+        config["telegram"]!["enabled"] = true;
+        config["telegram"]!["botToken"] = "dpapi:ЗАМЕНИТЕ";
+        var put = await client.PutAsync("/api/config", JsonContent.Create(config));
+        var body = (await put.Content.ReadFromJsonAsync<JsonObject>())!;
+        Assert.Equal(HttpStatusCode.OK, put.StatusCode);
+        Assert.Empty(body["errors"]!.AsArray());
+        Assert.Empty(body["serviceErrors"]!.AsArray());
+
+        var status = (await client.GetFromJsonAsync<JsonObject>("/api/status"))!;
+        Assert.Empty(status["configErrors"]!.AsArray());
+        Assert.Empty(status["serviceErrors"]!.AsArray());
+        var warning = Assert.Single(status["warnings"]!.AsArray(), w => w!["text"]!.GetValue<string>().Contains("Telegram"))!;
+        Assert.Contains("не настроен", warning["text"]!.GetValue<string>());
+        Assert.Equal("info", warning["level"]!.GetValue<string>());
+
+        // Настоящая ошибка Telegram — отдельно от ошибок, которые останавливают задачи.
+        config["telegram"]!["botToken"] = "1:token";
+        config["telegram"]!["proxy"] = "не адрес";
+        body = (await (await client.PutAsync("/api/config", JsonContent.Create(config))).Content.ReadFromJsonAsync<JsonObject>())!;
+        Assert.Empty(body["errors"]!.AsArray());
+        Assert.Contains(body["serviceErrors"]!.AsArray(), e => e!.GetValue<string>().StartsWith("telegram.proxy"));
+
+        var meta = (await client.GetFromJsonAsync<JsonObject>("/api/config"))!;
+        Assert.Empty(meta["errors"]!.AsArray());
+        Assert.Single(meta["serviceErrors"]!.AsArray());
+        Assert.Empty((await client.GetFromJsonAsync<JsonObject>("/api/status"))!["jobs"]![0]!["blockingErrors"]!.AsArray());
+
+        // Проверочное сообщение с таким прокси объясняет, что не так, а не падает.
+        var test = await client.PostAsync("/api/telegram/test", null);
+        Assert.Equal(HttpStatusCode.BadRequest, test.StatusCode);
+        Assert.Contains("telegram.proxy", await test.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
     public async Task ConfigNeverSendsSecretsAndKeepsThemOnSave()
     {
         await using var host = new TestWebHost();

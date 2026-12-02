@@ -100,8 +100,10 @@ public class ConfigMaskingTests
     [Fact]
     public void PlaceholderFromExampleIsShownAsNotSet()
     {
-        // Свежие настройки из примера: вместо пароля и токена — заготовки «dpapi:ЗАМЕНИТЕ».
+        // Свежие настройки из примера: вместо пароля — заготовка «dpapi:ЗАМЕНИТЕ»
+        // (в примерах до 0.2.7 — и вместо токена Telegram).
         var current = ConfigLoader.Load(Path.Combine(TestPaths.RepoRoot, "src", "MyBackup.Service", "config.example.json"));
+        current.Telegram.BotToken = "dpapi:ЗАМЕНИТЕ";
         var client = ConfigMasking.ForClient(current);
         Assert.Equal("", client.Restic.Password); // а не «задан»
         Assert.Equal("", client.Telegram.BotToken);
@@ -207,13 +209,40 @@ public class ValidationStage2Tests
         Jobs = [new JobConfig { Name = "a", Sources = [new PathsSourceConfig { Paths = [@"D:\x"] }] }],
     };
 
+    [Theory]
+    [InlineData("")]
+    [InlineData("dpapi:ЗАМЕНИТЕ")] // заготовка из примера настроек 0.2.x
+    public void TelegramWithoutTokenIsNotAnError(string token)
+    {
+        var c = Valid();
+        c.Telegram = new TelegramConfig { Enabled = true, BotToken = token, Proxy = "не адрес" };
+        Assert.False(ConfigLoader.TelegramConfigured(c));
+        Assert.Empty(ConfigLoader.Validate(c)); // и прокси не проверяется: Telegram всё равно не используется
+    }
+
     [Fact]
     public void TelegramProblemsDoNotBlockBackups()
     {
         var c = Valid();
-        c.Telegram.Enabled = true; // без токена
-        Assert.Contains(ConfigLoader.Validate(c), e => e.StartsWith("telegram.botToken"));
+        // Токен зашифрован на другом компьютере, прокси с ошибкой.
+        c.Telegram = new TelegramConfig { Enabled = true, BotToken = "dpapi:" + Convert.ToBase64String(new byte[64]), Proxy = "не адрес" };
+        Assert.True(ConfigLoader.TelegramConfigured(c));
+
+        var services = ConfigLoader.ValidateServices(c);
+        Assert.Contains(services, e => e.StartsWith("telegram.botToken") && e.Contains("расшифровать"));
+        Assert.Contains(services, e => e.StartsWith("telegram.proxy"));
+        Assert.Empty(ConfigLoader.ValidateBackup(c));
         Assert.Empty(ConfigLoader.ValidateForRun(c, c.Jobs[0]));
+        Assert.Equal(services, ConfigLoader.Validate(c));
+    }
+
+    [Fact]
+    public void WebErrorsAreServiceErrors()
+    {
+        var c = Valid();
+        c.Web.Urls = ["ftp://x"];
+        Assert.Single(ConfigLoader.ValidateServices(c));
+        Assert.Empty(ConfigLoader.ValidateBackup(c));
     }
 
     [Fact]

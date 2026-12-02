@@ -31,16 +31,17 @@ internal sealed class TelegramBotService(
         {
             while (!ct.IsCancellationRequested)
             {
-                var client = hub.GetClient(out var key);
-                if (client is null || !store.Current.Telegram.EnableCommands)
-                {
-                    activeKey = null;
-                    await Task.Delay(IdleCheck, ct);
-                    continue;
-                }
-
+                // Любая ошибка Telegram остаётся здесь: из-за неё не должна останавливаться вся служба.
                 try
                 {
+                    var client = hub.GetClient(out var key);
+                    if (client is null || !store.Current.Telegram.EnableCommands)
+                    {
+                        activeKey = null;
+                        await Task.Delay(IdleCheck, ct);
+                        continue;
+                    }
+
                     if (key != activeKey)
                     {
                         offset = await SkipPendingUpdatesAsync(client, ct);

@@ -433,7 +433,9 @@ async function saveConfig(btn) {
     const r = await api('PUT', '/api/config', S.cfg);
     await ensureConfig(true);
     S.cfgMeta.errors = r.errors;
+    S.cfgMeta.serviceErrors = r.serviceErrors;
     if (r.errors.length) toast(`Сохранено. В настройках ${r.errors.length} ошибок — задачи с ошибками не выполняются.`, 'warn', 7000);
+    else if (r.serviceErrors.length) toast('Сохранено. Есть ошибки в настройках Telegram или веб-интерфейса — копированию они не мешают.', 'warn', 7000);
     else toast('Настройки сохранены', 'ok');
     if (oldName && S.cfg.serverName !== oldName) {
       S.session.serverName = S.cfg.serverName;
@@ -494,6 +496,14 @@ function configErrors() {
   return h('div', { class: 'notice err' },
     h('div', { class: 'notice-title' }, icon('alert'), 'Ошибки в сохранённых настройках — задачи с ошибками не выполняются'),
     h('ul', null, errs.map(e => h('li', null, e))));
+}
+
+// Ошибки Telegram и веб-интерфейса: копированию не мешают, поэтому не красным и не на страницах задач.
+function serviceErrorsNotice(list) {
+  if (!list?.length) return null;
+  return h('div', { class: 'notice warn' },
+    h('div', { class: 'notice-title' }, icon('alert'), 'Ошибки в настройках Telegram или веб-интерфейса — копированию не мешают'),
+    h('ul', null, list.map(e => h('li', null, e))));
 }
 
 /* =============== каркас, вход, маршруты =============== */
@@ -796,6 +806,7 @@ function dashboardView(st) {
         h('ul', null, st.configErrors.map(e => h('li', null, e))),
         h('a', { href: '#/jobs', class: 'link' }, 'Исправить в настройках →'))
       : null,
+    serviceErrorsNotice(st.serviceErrors),
     st.warnings.length
       ? h('div', { class: 'warnings' }, st.warnings.map(w => h('div', { class: 'notice ' + levelClass(w.level) },
         icon(w.level === 'info' ? 'info' : 'alert'), h('span', null, w.text), w.link && h('a', { href: w.link, class: 'link' }, 'Открыть'))))
@@ -1983,6 +1994,7 @@ async function pageSettings(main, tab) {
     pageHead('Настройки', S.cfgMeta.path),
     h('div', { class: 'tabs' }, SETTINGS_TABS.map(([id, label]) => h('a', { href: '#/settings/' + id, class: 'tab' + (id === tab ? ' active' : '') }, label))),
     configErrors(),
+    serviceErrorsNotice(S.cfgMeta.serviceErrors),
     content));
 }
 
@@ -2238,9 +2250,16 @@ function settingsTelegram(c) {
     },
   }, icon('send'), 'Отправить проверочное сообщение');
 
+  const saved = JSON.parse(S.cfgSaved).telegram || {};
+  const noToken = saved.enabled && !saved.botToken
+    ? h('div', { class: 'notice info small' }, icon('info', 'sm'),
+      h('span', null, 'Токен не введён — Telegram не используется: копирование работает, отчёты просто не отправляются.'))
+    : null;
+
   return h('div', { class: 'stack' },
     panel('Бот', null,
       inSwitch(t, 'enabled', 'Уведомления и команды в Telegram'),
+      noToken,
       field('Токен бота', inSecret(t, 'botToken', { placeholder: '123456789:AA…' }), h('span', null, 'Создайте бота у ', h('a', { href: 'https://t.me/BotFather', target: '_blank', rel: 'noopener' }, '@BotFather'), ' и вставьте токен')),
       field('Прокси', inText(t, 'proxy', { mono: true, nullable: true, placeholder: 'socks5://127.0.0.1:1080 — если api.telegram.org недоступен напрямую' })),
       h('div', { class: 'row wrap' }, test, h('span', { class: 'hint' }, 'Используются сохранённые настройки')),

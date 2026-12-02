@@ -52,16 +52,20 @@ public static class ConfigLoader
     public static AppConfig Parse(string json) =>
         JsonSerializer.Deserialize<AppConfig>(json, JsonOptions) ?? throw new ConfigException("Файл настроек пуст");
 
-    /// <summary>Проверяет настройки и возвращает список ошибок (пустой — всё в порядке).</summary>
-    public static IReadOnlyList<string> Validate(AppConfig c)
+    /// <summary>Проверяет настройки и возвращает все ошибки (пустой список — всё в порядке).</summary>
+    public static IReadOnlyList<string> Validate(AppConfig c) => [.. ValidateBackup(c), .. ValidateServices(c)];
+
+    /// <summary>Telegram включён и токен бота введён. Без токена Telegram просто не используется — это не ошибка.</summary>
+    public static bool TelegramConfigured(AppConfig c) => c.Telegram.Enabled && Secrets.IsFilled(c.Telegram.BotToken);
+
+    /// <summary>Ошибки Telegram и веб-интерфейса: копированию они не мешают.</summary>
+    public static IReadOnlyList<string> ValidateServices(AppConfig c)
     {
         var errors = new List<string>();
-        ValidateEngine(c, errors);
 
         // Пустой allowedChatIds допустим: бот запоминает, кто ему писал, и чат можно разрешить в веб-интерфейсе.
-        if (c.Telegram.Enabled)
+        if (TelegramConfigured(c))
         {
-            if (string.IsNullOrWhiteSpace(c.Telegram.BotToken)) errors.Add("telegram.botToken: не указан токен бота");
             CheckSecret(c.Telegram.BotToken, "telegram.botToken", errors);
             CheckSecret(c.Telegram.Proxy, "telegram.proxy", errors);
             if (!string.IsNullOrWhiteSpace(c.Telegram.Proxy) && !IsProtectedOrUrl(c.Telegram.Proxy))
@@ -80,6 +84,18 @@ public static class ConfigLoader
 
             CheckSecret(c.Web.CertificatePassword, "web.certificatePassword", errors);
         }
+
+        return errors;
+    }
+
+    /// <summary>
+    /// Ошибки, из-за которых копирование не выполняется: хранилище, повторы и скорость — все задачи,
+    /// ошибка в задаче — только эта задача.
+    /// </summary>
+    public static IReadOnlyList<string> ValidateBackup(AppConfig c)
+    {
+        var errors = new List<string>();
+        ValidateEngine(c, errors);
 
         if (c.Jobs.Count == 0) errors.Add("jobs: нет ни одной задачи");
 

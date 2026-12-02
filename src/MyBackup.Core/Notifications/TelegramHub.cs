@@ -24,9 +24,10 @@ public sealed class TelegramHub(ConfigStore store, ILogger logger,
     private readonly Lock _lock = new();
     private readonly ConcurrentDictionary<long, TelegramChatSeen> _unknown = new();
     private string? _key;
+    private string? _badKey;
     private TelegramClient? _client;
 
-    /// <summary>Клиент для текущих настроек; null — Telegram выключен или токен не задан/не расшифровывается.</summary>
+    /// <summary>Клиент для текущих настроек; null — Telegram выключен, токен не задан/не расшифровывается или неверен прокси.</summary>
     public TelegramClient? GetClient() => GetClient(out _);
 
     /// <param name="key">Меняется вместе с токеном/прокси: по нему бот понимает, что нужно начать заново.</param>
@@ -53,7 +54,19 @@ public sealed class TelegramHub(ConfigStore store, ILogger logger,
             if (_client is not null && _key == key) return _client;
 
             var old = _client;
-            _client = _factory(token, string.IsNullOrWhiteSpace(proxy) ? null : proxy, t.ApiBaseUrl);
+            try
+            {
+                _client = _factory(token, string.IsNullOrWhiteSpace(proxy) ? null : proxy, t.ApiBaseUrl);
+            }
+            catch (Exception e) when (e is FormatException or ArgumentException)
+            {
+                // Например, прокси «не адрес»: ошибка видна в настройках, а служба и копирование работают дальше.
+                if (_badKey != key) logger.LogWarning("Telegram не используется — ошибка в настройках: {Error}", e.Message);
+                _badKey = key;
+                key = "";
+                return null;
+            }
+
             _key = key;
             if (old is not null)
             {

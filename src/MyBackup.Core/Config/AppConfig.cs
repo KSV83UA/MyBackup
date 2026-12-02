@@ -26,6 +26,7 @@ public sealed class AppConfig
     [JsonIgnore] public string StagingDirectory => Path.Combine(ResolvedDataDirectory, "staging");
     [JsonIgnore] public string LogDirectory => Path.Combine(ResolvedDataDirectory, "logs");
     [JsonIgnore] public string HistoryFile => Path.Combine(ResolvedDataDirectory, "history.jsonl");
+    [JsonIgnore] public string ScheduleStateFile => Path.Combine(ResolvedDataDirectory, "schedule-state.json");
     [JsonIgnore] public string WebPasswordFile => Path.Combine(ResolvedDataDirectory, "web-password");
     [JsonIgnore] public string WebKeysDirectory => Path.Combine(ResolvedDataDirectory, "web-keys");
     [JsonIgnore] public string ConfigBackupDirectory => Path.Combine(ResolvedDataDirectory, "config-backups");

@@ -34,9 +34,10 @@
 
   "telegram": {
     "enabled": true,
-    "botToken": "dpapi:ЗАМЕНИТЕ",
-    // chat_id проще всего добавить в веб-интерфейсе: напишите боту — чат появится в «Настройки → Telegram».
-    "allowedChatIds": [ 123456789 ],
+    // Токен от @BotFather проще ввести в веб-интерфейсе («Настройки → Telegram»). Пока его нет, Telegram не используется.
+    "botToken": "",
+    // chat_id тоже добавляется там: напишите боту — чат появится в «Настройки → Telegram».
+    "allowedChatIds": [],
     // "proxy": "socks5://127.0.0.1:1080",
     "notifyOnStart": false,
     "enableCommands": true

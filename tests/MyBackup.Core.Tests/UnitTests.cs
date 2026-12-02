@@ -154,6 +154,23 @@ public class SecretsTests
     [Fact]
     public void ExamplePlaceholderSaysNotFilled() =>
         Assert.Contains("не заполнено", Assert.Throws<ConfigException>(() => Secrets.Reveal("dpapi:ЗАМЕНИТЕ")).Message);
+
+    [Fact]
+    public void PlaceholderIsNotFilled()
+    {
+        Assert.True(Secrets.IsPlaceholder("dpapi:ЗАМЕНИТЕ"));
+        Assert.True(Secrets.IsPlaceholder("dpapi:"));
+        Assert.False(Secrets.IsFilled("dpapi:ЗАМЕНИТЕ"));
+        Assert.False(Secrets.IsFilled(""));
+        Assert.False(Secrets.IsFilled("  "));
+        Assert.False(Secrets.IsFilled(null));
+
+        Assert.True(Secrets.IsFilled("plain"));
+        Assert.True(Secrets.IsFilled(Secrets.Protect("x")));
+        Assert.False(Secrets.IsPlaceholder(Secrets.Protect("x")));
+        // С другого компьютера — значение есть, просто не расшифровывается: об этом говорит отдельная ошибка.
+        Assert.True(Secrets.IsFilled("dpapi:" + Convert.ToBase64String(new byte[64])));
+    }
 }
 
 public class ConfigLoaderTests
@@ -162,8 +179,10 @@ public class ConfigLoaderTests
     public void ExampleConfigIsValidExceptPlaceholders()
     {
         var config = ConfigLoader.Load(Path.Combine(TestPaths.RepoRoot, "src", "MyBackup.Service", "config.example.json"));
-        // Ошибки только в местах «ЗАМЕНИТЕ»: пароль и токен вводятся на сервере.
-        Assert.All(ConfigLoader.Validate(config), e => Assert.Matches("^(restic.password|telegram.botToken):", e));
+        // Ошибка только в месте «ЗАМЕНИТЕ»: пароль хранилища вводится на сервере. Telegram без токена — не ошибка.
+        Assert.All(ConfigLoader.Validate(config), e => Assert.StartsWith("restic.password:", e));
+        Assert.False(ConfigLoader.TelegramConfigured(config));
+        Assert.Empty(config.Telegram.AllowedChatIds); // без выдуманного chat_id, куда бот слал бы отчёты
         Assert.Equal(["http://127.0.0.1:8480"], config.Web.Urls);
 
         var sources = config.Jobs.Single().Sources;
@@ -191,13 +210,13 @@ public class ConfigLoaderTests
     public void ValidationFindsProblems()
     {
         var c = ConfigLoader.Parse("""
-            { "telegram": { "enabled": true },
+            { "telegram": { "enabled": true, "botToken": "1:x", "proxy": "не адрес" },
               "jobs": [ { "name": "a", "schedule": "каждый день", "sources": [ { "type": "msSql" } ] },
                         { "name": "A", "sources": [] } ] }
             """);
         var errors = ConfigLoader.Validate(c);
         Assert.Contains(errors, e => e.StartsWith("restic.repository"));
-        Assert.Contains(errors, e => e.StartsWith("telegram.botToken"));
+        Assert.Contains(errors, e => e.StartsWith("telegram.proxy"));
         Assert.Contains(errors, e => e.Contains("неверное расписание"));
         Assert.Contains(errors, e => e.Contains("повторяется"));
         Assert.Contains(errors, e => e.Contains("databases"));

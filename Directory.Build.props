@@ -5,7 +5,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <LangVersion>latest</LangVersion>
     <Product>MyBackup</Product>
-    <Version>0.2.6</Version>
+    <Version>0.2.7</Version>
     <DebugType>embedded</DebugType>
   </PropertyGroup>
 </Project>

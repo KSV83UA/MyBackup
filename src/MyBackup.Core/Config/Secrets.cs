@@ -22,6 +22,17 @@ public static class Secrets
     public static bool IsProtected(string? value) =>
         value is not null && value.StartsWith(Prefix, StringComparison.Ordinal);
 
+    /// <summary>«dpapi:ЗАМЕНИТЕ» из примера настроек: выглядит как зашифрованное значение, но это заготовка.</summary>
+    public static bool IsPlaceholder(string? value)
+    {
+        if (!IsProtected(value)) return false;
+        var data = value![Prefix.Length..].Trim();
+        return data.Length == 0 || !Convert.TryFromBase64String(data, new byte[data.Length], out _);
+    }
+
+    /// <summary>Значение введено: не пустое и не заготовка из примера.</summary>
+    public static bool IsFilled(string? value) => !string.IsNullOrWhiteSpace(value) && !IsPlaceholder(value);
+
     public static string Reveal(string? value)
     {
         if (string.IsNullOrEmpty(value)) return "";

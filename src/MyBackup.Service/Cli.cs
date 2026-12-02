@@ -377,7 +377,9 @@ internal static class Cli
                 ? "VSS: ✓ есть права администратора"
                 : "VSS: ✗ нет прав администратора (служба работает как LocalSystem — там права есть)");
 
-            if (config.Telegram.Enabled)
+            if (config.Telegram.Enabled && !ConfigLoader.TelegramConfigured(config))
+                Console.WriteLine("Telegram: не настроен (нет токена бота) — отчёты не отправляются");
+            else if (config.Telegram.Enabled)
             {
                 try
                 {
@@ -466,7 +468,7 @@ internal static class Cli
             Console.WriteLine();
             Console.WriteLine(ReportFormatter.ToPlainText(report));
 
-            if (config.Telegram.Enabled)
+            if (ConfigLoader.TelegramConfigured(config))
             {
                 // Неотправленный отчёт не должен превращать удачную копию в ошибку команды.
                 try
@@ -476,7 +478,7 @@ internal static class Cli
                     await new TelegramNotifier(tg, config.Telegram.AllowedChatIds, logger)
                         .NotifyAsync(ReportFormatter.ToTelegramHtml(report), CancellationToken.None);
                 }
-                catch (Exception e) when (e is ConfigException or ArgumentException)
+                catch (Exception e) when (e is ConfigException or ArgumentException or FormatException)
                 {
                     Console.Error.WriteLine($"Отчёт в Telegram не отправлен: {e.Message}");
                 }
@@ -541,7 +543,7 @@ internal static class Cli
     private static async Task<int> TelegramTestAsync(string path)
     {
         var config = ConfigLoader.Load(path);
-        if (string.IsNullOrWhiteSpace(config.Telegram.BotToken))
+        if (!Secrets.IsFilled(config.Telegram.BotToken))
             return Print("Укажите telegram.botToken (токен от @BotFather).", 2);
 
         using var tg = new TelegramClient(Secrets.Reveal(config.Telegram.BotToken), Secrets.Reveal(config.Telegram.Proxy),

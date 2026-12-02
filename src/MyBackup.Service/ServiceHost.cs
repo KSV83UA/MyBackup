@@ -54,9 +54,12 @@ internal static class ServiceHost
         log.Information("MyBackup {Version} запущен ({Mode}), настройки: {Config}{Missing}", Web.WebUiContext.Version,
             isService ? "служба" : "консоль", configPath, File.Exists(configPath) ? "" : " (файла нет — заполните настройки в веб-интерфейсе)");
 
-        var errors = ConfigLoader.Validate(config);
+        var errors = ConfigLoader.ValidateBackup(config);
         foreach (var e in errors) log.Warning("Настройки: {Error}", e);
         if (errors.Count > 0) log.Warning("Задачи с ошибками в настройках выполняться не будут, пока их не исправить");
+        foreach (var e in ConfigLoader.ValidateServices(config)) log.Warning("Настройки (копированию не мешает): {Error}", e);
+        if (config.Telegram.Enabled && !ConfigLoader.TelegramConfigured(config))
+            log.Information("Telegram не настроен (нет токена бота) — отчёты не отправляются");
 
         var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings
         {
@@ -70,6 +73,7 @@ internal static class ServiceHost
         var store = new ConfigStore(configPath, config);
         builder.Services.AddSingleton(store);
         builder.Services.AddSingleton(new HistoryStore(config.HistoryFile));
+        builder.Services.AddSingleton(new ScheduleState(config.ScheduleStateFile));
         builder.Services.AddSingleton(new WebPasswordStore(config.WebPasswordFile));
         builder.Services.AddSingleton<JobQueue>();
         builder.Services.AddSingleton<ScheduleInfo>();
@@ -81,7 +85,12 @@ internal static class ServiceHost
         builder.Services.AddHostedService<TelegramBotService>();
         builder.Services.AddHostedService<WebUiHostedService>();
 
-        await builder.Build().RunAsync();
+        var host = builder.Build();
+        // По этой строке в журнале видно, что служба остановлена штатно (выключение, перезагрузка, Stop-Service),
+        // а не прервана сбоем или отключением питания.
+        host.Services.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping
+            .Register(() => log.Information("MyBackup останавливается"));
+        await host.RunAsync();
         return 0;
     }
 }
