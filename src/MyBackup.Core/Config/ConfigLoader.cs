@@ -95,7 +95,10 @@ public static class ConfigLoader
     public static IReadOnlyList<string> ValidateBackup(AppConfig c)
     {
         var errors = new List<string>();
-        ValidateEngine(c, errors);
+        ValidateCommon(c, errors);
+        // Хранилище restic нужно только задачам копирования: задачи-синхронизации работают и без него.
+        if (c.Jobs.Count == 0 || c.Jobs.Any(j => !j.IsSync)) ValidateRestic(c, errors);
+        ValidatePlaces(c, errors);
 
         if (c.Jobs.Count == 0) errors.Add("jobs: нет ни одной задачи");
 
@@ -104,29 +107,42 @@ public static class ConfigLoader
         {
             if (string.IsNullOrWhiteSpace(job.Name)) errors.Add("jobs: у задачи не указано имя");
             else if (!names.Add(job.Name)) errors.Add($"jobs: имя задачи \"{job.Name}\" повторяется");
-            ValidateJob(job, errors);
+            ValidateJob(c, job, errors);
+            ValidateCopy(c, job, errors);
         }
 
-        return errors;
+        // Ошибка места синхронизации видна и в местах, и в задаче — показываем её один раз.
+        return errors.Distinct(StringComparer.Ordinal).ToList();
     }
 
     /// <summary>Ошибки хранилища, повторов и скорости — без них нельзя ни копировать, ни обращаться к хранилищу.</summary>
     public static IReadOnlyList<string> ValidateStorage(AppConfig c)
     {
         var errors = new List<string>();
-        ValidateEngine(c, errors);
+        ValidateCommon(c, errors);
+        ValidateRestic(c, errors);
         return errors;
     }
 
     /// <summary>
-    /// Ошибки, из-за которых задачу нельзя выполнить: хранилище, повторы, скорость и сама задача.
-    /// Ошибки Telegram, веб-интерфейса и других задач копированию не мешают.
+    /// Ошибки, из-за которых задачу нельзя выполнить: хранилище (кроме синхронизации), повторы, скорость
+    /// и сама задача. Ошибки Telegram, веб-интерфейса, других задач и дополнительной копии файлами
+    /// копированию не мешают: копия в restic делается, а о копии файлами будет предупреждение в отчёте.
     /// </summary>
     public static IReadOnlyList<string> ValidateForRun(AppConfig c, JobConfig job)
     {
         var errors = new List<string>();
-        ValidateEngine(c, errors);
-        ValidateJob(job, errors);
+        ValidateCommon(c, errors);
+        if (!job.IsSync) ValidateRestic(c, errors);
+        ValidateJob(c, job, errors);
+        return errors;
+    }
+
+    /// <summary>Ошибки дополнительной копии файлами в задаче (место не найдено и т. п.).</summary>
+    public static IReadOnlyList<string> ValidateCopy(AppConfig c, JobConfig job)
+    {
+        var errors = new List<string>();
+        ValidateCopy(c, job, errors);
         return errors;
     }
 
@@ -147,9 +163,21 @@ public static class ConfigLoader
         return null;
     }
 
-    private static void ValidateEngine(AppConfig c, List<string> errors)
+    private static void ValidateCommon(AppConfig c, List<string> errors)
     {
         if (ServerNameError(c.ServerName) is { } nameError) errors.Add(nameError);
+        if (c.Retry.MaxAttempts < 1) errors.Add("retry.maxAttempts: должно быть не меньше 1");
+        if (c.Retry.InitialDelay <= TimeSpan.Zero || c.Retry.MaxDelay < c.Retry.InitialDelay)
+            errors.Add("retry: пауза должна быть больше нуля, а максимальная — не меньше начальной");
+
+        if (!string.IsNullOrWhiteSpace(c.Bandwidth.WorkHours) && !BandwidthSchedule.TryParseHours(c.Bandwidth.WorkHours, out _, out _))
+            errors.Add("bandwidth.workHours: ожидается формат \"08:00-20:00\" (начало раньше конца)");
+        if (c.Bandwidth.WorkHoursUploadLimitKiB < 0 || c.Bandwidth.OffHoursUploadLimitKiB < 0)
+            errors.Add("bandwidth: ограничение скорости не может быть отрицательным");
+    }
+
+    private static void ValidateRestic(AppConfig c, List<string> errors)
+    {
         if (string.IsNullOrWhiteSpace(c.Restic.Repository)) errors.Add("restic.repository: не указан адрес хранилища");
         if (string.IsNullOrWhiteSpace(c.Restic.Password)) errors.Add("restic.password: не указан пароль хранилища");
         CheckSecret(c.Restic.Repository, "restic.repository", errors);
@@ -167,17 +195,120 @@ public static class ConfigLoader
         if (c.Restic.PackSizeMiB is < 4 or > 128) errors.Add("restic.packSizeMiB: допустимо от 4 до 128");
         if (c.Restic.Compression is { Length: > 0 } comp && comp is not ("auto" or "off" or "max"))
             errors.Add("restic.compression: допустимо auto, off или max");
-        if (c.Retry.MaxAttempts < 1) errors.Add("retry.maxAttempts: должно быть не меньше 1");
-        if (c.Retry.InitialDelay <= TimeSpan.Zero || c.Retry.MaxDelay < c.Retry.InitialDelay)
-            errors.Add("retry: пауза должна быть больше нуля, а максимальная — не меньше начальной");
-
-        if (!string.IsNullOrWhiteSpace(c.Bandwidth.WorkHours) && !BandwidthSchedule.TryParseHours(c.Bandwidth.WorkHours, out _, out _))
-            errors.Add("bandwidth.workHours: ожидается формат \"08:00-20:00\" (начало раньше конца)");
-        if (c.Bandwidth.WorkHoursUploadLimitKiB < 0 || c.Bandwidth.OffHoursUploadLimitKiB < 0)
-            errors.Add("bandwidth: ограничение скорости не может быть отрицательным");
     }
 
-    private static void ValidateJob(JobConfig job, List<string> errors)
+    private static void ValidatePlaces(AppConfig c, List<string> errors)
+    {
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var p in c.Places)
+        {
+            if (string.IsNullOrWhiteSpace(p.Name)) errors.Add("places: у места не указано название");
+            else if (!names.Add(p.Name.Trim())) errors.Add($"places: название места \"{p.Name}\" повторяется");
+            errors.AddRange(ValidatePlace(p));
+        }
+    }
+
+    /// <summary>Ошибки в настройках одного места (без проверки повторов названий).</summary>
+    public static IReadOnlyList<string> ValidatePlace(PlaceConfig p)
+    {
+        var errors = new List<string>();
+        var where = $"место {(string.IsNullOrWhiteSpace(p.Name) ? "(без имени)" : p.Name)}";
+        CheckSecret(p.Password, where + ": пароль", errors);
+
+        switch (p.Type)
+        {
+            case PlaceConfig.Folder:
+                var path = Environment.ExpandEnvironmentVariables(p.Path?.Trim() ?? "");
+                if (path.Length == 0) errors.Add($"{where}: не указана папка");
+                else if (!Path.IsPathFullyQualified(path))
+                    errors.Add($"{where}: папка указывается полностью — D:\\Копии или \\\\сервер\\папка");
+                else if (!string.IsNullOrWhiteSpace(p.User) && !path.StartsWith(@"\\", StringComparison.Ordinal))
+                    errors.Add($"{where}: логин и пароль нужны только для сетевой папки (\\\\сервер\\папка)");
+                break;
+            case PlaceConfig.Ftp or PlaceConfig.Sftp:
+                if (string.IsNullOrWhiteSpace(p.Host)) errors.Add($"{where}: не указан сервер");
+                else if (p.Host.Trim().Contains("://", StringComparison.Ordinal) || p.Host.Contains('/'))
+                    errors.Add($"{where}: сервер указывается без ftp:// и папки — только имя или адрес");
+                if (p.Port is < 1 or > 65535) errors.Add($"{where}: порт от 1 до 65535");
+                if (string.IsNullOrWhiteSpace(p.User)) errors.Add($"{where}: не указан логин");
+                if (p.Type == PlaceConfig.Ftp && p.FtpTls is not ("none" or "explicit" or "implicit"))
+                    errors.Add($"{where}: ftpTls — none, explicit или implicit");
+                if (p.Path?.Contains("..", StringComparison.Ordinal) == true) errors.Add($"{where}: в папке нельзя использовать «..»");
+                break;
+            default:
+                errors.Add($"{where}: неизвестный тип \"{p.Type}\" (folder, ftp или sftp)");
+                break;
+        }
+
+        return errors;
+    }
+
+    private static PlaceConfig? FindPlace(AppConfig c, string? name) =>
+        string.IsNullOrWhiteSpace(name) ? null : c.Places.FirstOrDefault(p => p.Name.Trim().Equals(name.Trim(), StringComparison.OrdinalIgnoreCase));
+
+    private static void ValidateCopy(AppConfig c, JobConfig job, List<string> errors)
+    {
+        if (job.IsSync || job.Copy is not { } copy) return;
+        var label = string.IsNullOrWhiteSpace(job.Name) ? "(без имени)" : job.Name;
+        if (string.IsNullOrWhiteSpace(copy.Place)) errors.Add($"задача {label}: для копии файлами не выбрано место");
+        else if (FindPlace(c, copy.Place) is null) errors.Add($"задача {label}: место для копии файлами \"{copy.Place}\" не найдено");
+        if (copy.KeepDays is < 1 or > 3650) errors.Add($"задача {label}: копии файлами хранятся от 1 до 3650 дней");
+    }
+
+    private static void ValidateSync(AppConfig c, JobConfig job, string label, List<string> errors)
+    {
+        var sync = job.Sync!;
+        var source = Environment.ExpandEnvironmentVariables(sync.Source?.Trim() ?? "");
+        if (source.Length == 0) errors.Add($"задача {label}: не указана папка, которую синхронизировать");
+        else if (!Path.IsPathFullyQualified(source)) errors.Add($"задача {label}: папка указывается полностью, например D:\\Обмен");
+
+        var place = FindPlace(c, sync.Place);
+        if (string.IsNullOrWhiteSpace(sync.Place)) errors.Add($"задача {label}: не выбрано место, куда синхронизировать");
+        else if (place is null) errors.Add($"задача {label}: место \"{sync.Place}\" не найдено");
+        else errors.AddRange(ValidatePlace(place)); // без места синхронизации нет — его ошибки останавливают задачу
+
+        if (sync.Mode is not (SyncConfig.CopyMode or SyncConfig.MirrorMode)) errors.Add($"задача {label}: режим — copy или mirror");
+        if (sync.KeepArchiveDays is < 0 or > 3650) errors.Add($"задача {label}: архив хранится от 0 до 3650 дней");
+        if (sync.SourceKeepDays is < 1 or > 3650) errors.Add($"задача {label}: в папке файлы хранятся от 1 до 3650 дней");
+        if (sync.TargetKeepDays is < 1 or > 3650) errors.Add($"задача {label}: в копии файлы хранятся от 1 до 3650 дней");
+        if (sync.Mode == SyncConfig.MirrorMode && (sync.SourceKeepDays is not null || sync.TargetKeepDays is not null))
+            errors.Add($"задача {label}: в режиме «зеркало» копия повторяет папку — сроки хранения в папке и в копии " +
+                       "задаются только в режиме «добавлять и обновлять»");
+        else if (sync.SourceKeepDays > sync.TargetKeepDays)
+            errors.Add($"задача {label}: в копии файлы хранятся не меньше дней, чем в папке");
+        if (sync.Exclude.Any(string.IsNullOrWhiteSpace)) errors.Add($"задача {label}: пустая маска в исключениях");
+
+        string folder;
+        try
+        {
+            folder = Copies.Place.NormalizeRelative(sync.Folder);
+        }
+        catch (ArgumentException)
+        {
+            errors.Add($"задача {label}: в папке внутри места нельзя использовать «.» и «..»");
+            return;
+        }
+
+        // Копия внутри самой папки — каждая синхронизация копировала бы и прежнюю копию.
+        if (place is { Type: PlaceConfig.Folder } && source.Length > 0 && Path.IsPathFullyQualified(source)
+            && Path.IsPathFullyQualified(Environment.ExpandEnvironmentVariables(place.Path?.Trim() ?? "")))
+        {
+            var target = Path.GetFullPath(Path.Combine(Environment.ExpandEnvironmentVariables(place.Path!.Trim()),
+                folder.Length > 0 ? folder.Replace('/', '\\') : Path.Combine(c.ServerName ?? "", job.Name ?? "")));
+            var src = Path.GetFullPath(source);
+            if (IsSameOrInside(target, src) || IsSameOrInside(src, target))
+                errors.Add($"задача {label}: копия не может лежать в синхронизируемой папке (и наоборот)");
+        }
+    }
+
+    private static bool IsSameOrInside(string path, string folder)
+    {
+        path = path.TrimEnd('\\') + "\\";
+        folder = folder.TrimEnd('\\') + "\\";
+        return path.StartsWith(folder, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static void ValidateJob(AppConfig c, JobConfig job, List<string> errors)
     {
         var label = string.IsNullOrWhiteSpace(job.Name) ? "(без имени)" : job.Name;
         try
@@ -190,6 +321,12 @@ public static class ConfigLoader
         }
 
         if (job.MaxDuration <= TimeSpan.Zero) errors.Add($"задача {label}: maxDuration должно быть больше нуля");
+        if (job.IsSync)
+        {
+            ValidateSync(c, job, label, errors);
+            return;
+        }
+
         if (job.Sources.Count == 0) errors.Add($"задача {label}: не указано, что копировать (sources)");
 
         foreach (var s in job.Sources) ValidateSource(s, label, errors);

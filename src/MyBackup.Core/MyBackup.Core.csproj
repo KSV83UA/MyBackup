@@ -13,6 +13,8 @@
     <PackageReference Include="Microsoft.Data.SqlClient" Version="7.1.2" />
     <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.15" />
     <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="10.0.15" />
+    <!-- Теневые копии (VSS) для копий обычными файлами: Win32_ShadowCopy. -->
+    <PackageReference Include="System.Management" Version="10.0.15" />
   </ItemGroup>
 
 </Project>

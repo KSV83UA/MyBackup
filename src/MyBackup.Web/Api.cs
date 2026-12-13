@@ -5,8 +5,10 @@ using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using MyBackup.Core.Config;
+using MyBackup.Core.Copies;
 using MyBackup.Core.Jobs;
 using MyBackup.Core.Notifications;
 using MyBackup.Core.Restic;
@@ -24,6 +26,8 @@ internal sealed record MsSqlRequest(string? ConnectionString);
 internal sealed record ProfilesRequest(List<string>? Folders, List<string>? ExcludeUsers);
 
 internal sealed record RenameHostRequest(string? From);
+
+internal sealed record PlaceTestRequest(string? Name);
 
 internal sealed record RunSummary(
     string JobName,
@@ -44,7 +48,7 @@ internal sealed record RunSummary(
 
 internal sealed record Warning(string Level, string Text, string? Link = null);
 
-internal static class Api
+internal static partial class Api
 {
     private const string WebTrigger = "вручную, веб-интерфейс";
 
@@ -59,6 +63,12 @@ internal static class Api
         app.MapPost("/api/logout", (Delegate)LogoutAsync).AllowAnonymous();
 
         var api = app.MapGroup("/api").RequireAuthorization();
+        if (app.Services.GetRequiredService<WebUiContext>().RestoreMode)
+        {
+            MapRestoreMode(api);
+            return;
+        }
+
         api.MapGet("/status", Status);
         api.MapPost("/jobs/{name}/run", RunJob);
         api.MapPost("/current/cancel", CancelCurrent);
@@ -80,9 +90,11 @@ internal static class Api
         api.MapPost("/snapshots/rename-host", RenameHostAsync);
         api.MapPost("/repository/check", CheckRepositoryAsync);
         api.MapPost("/repository/init", InitRepositoryAsync);
+        api.MapPost("/places/test", TestPlaceAsync);
         api.MapPost("/telegram/test", TelegramTestAsync);
         api.MapGet("/telegram/chats", (WebUiContext ctx) => Results.Ok(ctx.Telegram.UnknownChats));
         api.MapPost("/password", ChangePasswordAsync);
+        api.MapPost("/emergency", EmergencyAsync);
     }
 
     private static IResult Error(string message, int status = StatusCodes.Status400BadRequest) =>
@@ -98,6 +110,9 @@ internal static class Api
         passwordSet = ctx.Password.IsSet,
         serverName = ctx.Store.Current.ServerName,
         version = WebUiContext.Version,
+        restoreMode = ctx.RestoreMode,
+        storage = ctx.RestoreMode ? ctx.StorageLabel : null,
+        defaultRestoreFolder = ctx.RestoreMode ? DefaultRestoreFolder() : null,
     });
 
     private static async Task<IResult> LoginAsync(LoginRequest request, HttpContext http, WebUiContext ctx)
@@ -158,6 +173,7 @@ internal static class Api
                 j.Schedule,
                 nextRun = j.Enabled ? ctx.Schedule.NextRun(j.Name) : null,
                 sources = j.Sources.Count(s => s.Enabled),
+                kind = j.IsSync ? "sync" : "backup",
                 last = last is null ? null : RunSummary.From(last),
                 lastSuccess = runs.FirstOrDefault(r => r.Status != UnitStatus.Failed)?.Finished,
                 blockingErrors = ConfigLoader.ValidateForRun(cfg, j),
@@ -176,6 +192,7 @@ internal static class Api
                 cur.UnitTotal,
                 cur.UnitStartedAt,
                 cur.Attempt,
+                cur.Stage,
                 percent = cur.Status?.PercentDone,
                 bytesDone = cur.Status?.BytesDone,
                 totalBytes = cur.Status?.TotalBytes,
@@ -449,8 +466,10 @@ internal static class Api
 
     // ---------- хранилище и Telegram ----------
 
+    // В режиме восстановления — снимки всех серверов хранилища: название сервера заранее неизвестно.
     private static ResticRunner CreateRestic(WebUiContext ctx) =>
-        new(ResticSettings.FromConfig(ctx.Store.Current), Log(ctx));
+        new(ctx.RestoreMode ? ResticSettings.FromConfig(ctx.Store.Current) with { Host = "" } : ResticSettings.FromConfig(ctx.Store.Current),
+            Log(ctx));
 
     private static async Task<IResult> SnapshotsAsync(WebUiContext ctx, HttpContext http)
     {
@@ -576,6 +595,26 @@ internal static class Api
         catch (Exception e) when (!http.RequestAborted.IsCancellationRequested)
         {
             return Results.Ok(new { version = (string?)null, exists = (bool?)null, error = e.Message });
+        }
+    }
+
+    /// <summary>Проверка места для копий по сохранённым настройкам: записать, найти и удалить файл.</summary>
+    private static async Task<IResult> TestPlaceAsync(PlaceTestRequest req, WebUiContext ctx, HttpContext http)
+    {
+        var config = ctx.Store.Current;
+        var p = config.Places.FirstOrDefault(x => x.Name.Trim().Equals(req.Name?.Trim(), StringComparison.OrdinalIgnoreCase));
+        if (p is null) return Error("Место не найдено в сохранённых настройках — сначала сохраните изменения", StatusCodes.Status404NotFound);
+
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(http.RequestAborted);
+        cts.CancelAfter(TimeSpan.FromMinutes(2));
+        try
+        {
+            await using var place = await Place.OpenAsync(p, config, Log(ctx), cts.Token);
+            return Results.Ok(new { ok = true, location = await place.TestAsync(cts.Token) });
+        }
+        catch (Exception e) when (!http.RequestAborted.IsCancellationRequested)
+        {
+            return Results.Ok(new { ok = false, error = cts.IsCancellationRequested ? "нет ответа за 2 минуты" : e.Message });
         }
     }
 

@@ -40,6 +40,37 @@ public sealed class BandwidthSchedule
         return limit > 0 ? limit : null;
     }
 
+    /// <summary>
+    /// Ограничение для rclone --bwlimit: «512K» или расписание по дням («Mon-08:00,512K Mon-20:00,off …»),
+    /// которое rclone сам переключает во время работы; null — без ограничения.
+    /// </summary>
+    public string? RcloneLimit()
+    {
+        static string Rate(int kib) => kib > 0 ? $"{kib}K" : "off";
+
+        if (!_hasHours || _config.WorkDays.Count == 0 || _config.WorkHoursUploadLimitKiB == _config.OffHoursUploadLimitKiB)
+            return _config.OffHoursUploadLimitKiB > 0 ? Rate(_config.OffHoursUploadLimitKiB) : null;
+
+        var entries = new List<string>();
+        foreach (var day in new[] { DayOfWeek.Monday, DayOfWeek.Tuesday, DayOfWeek.Wednesday, DayOfWeek.Thursday,
+                     DayOfWeek.Friday, DayOfWeek.Saturday, DayOfWeek.Sunday })
+        {
+            var d = day.ToString()[..3];
+            if (_config.WorkDays.Contains(day))
+            {
+                if (_start != TimeOnly.MinValue) entries.Add($"{d}-00:00,{Rate(_config.OffHoursUploadLimitKiB)}");
+                entries.Add($"{d}-{_start.ToString("HH:mm", CultureInfo.InvariantCulture)},{Rate(_config.WorkHoursUploadLimitKiB)}");
+                entries.Add($"{d}-{_end.ToString("HH:mm", CultureInfo.InvariantCulture)},{Rate(_config.OffHoursUploadLimitKiB)}");
+            }
+            else
+            {
+                entries.Add($"{d}-00:00,{Rate(_config.OffHoursUploadLimitKiB)}");
+            }
+        }
+
+        return string.Join(' ', entries);
+    }
+
     /// <summary>Ближайший момент смены ограничения; null — ограничение по времени не меняется.</summary>
     public DateTime? NextChange(DateTime local)
     {

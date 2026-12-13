@@ -32,6 +32,11 @@ public static class ReportFormatter
             sb.Append(Icon(u.Status)).Append(' ').Append(Fmt.HtmlEscape(u.Title)).Append(" — ")
                 .Append(Fmt.HtmlEscape(Detail(u))).AppendLine();
             foreach (var n in u.Notes.Take(3)) sb.Append("    · ").Append(Fmt.HtmlEscape(Fmt.Truncate(n, 200))).AppendLine();
+            if (CopyLine(u.Copy) is { } copy)
+            {
+                sb.Append("    ").Append(Fmt.HtmlEscape(copy)).AppendLine();
+                foreach (var n in u.Copy!.Notes.Take(2)) sb.Append("        · ").Append(Fmt.HtmlEscape(Fmt.Truncate(n, 200))).AppendLine();
+            }
         }
 
         foreach (var n in r.Notes.Take(5)) sb.Append("ℹ️ ").Append(Fmt.HtmlEscape(Fmt.Truncate(n, 300))).AppendLine();
@@ -51,6 +56,11 @@ public static class ReportFormatter
         {
             sb.AppendLine($"  {Icon(u.Status)} {u.Title} — {Detail(u)}");
             foreach (var n in u.Notes) sb.AppendLine($"      · {n}");
+            if (CopyLine(u.Copy) is { } copy)
+            {
+                sb.AppendLine($"      {copy}");
+                foreach (var n in u.Copy!.Notes) sb.AppendLine($"          · {n}");
+            }
         }
 
         foreach (var n in r.Notes) sb.AppendLine($"  ℹ️ {n}");
@@ -62,10 +72,22 @@ public static class ReportFormatter
     public static string OneLine(RunReport r) =>
         $"{Icon(r.Status)} {r.JobName} {r.Started.ToLocalTime().ToString("dd.MM HH:mm", Fmt.Ru)}–{r.Finished.ToLocalTime().ToString("HH:mm", Fmt.Ru)}";
 
-    private static string Detail(UnitResult u) => u.Status switch
+    private static string Detail(UnitResult u)
     {
-        UnitStatus.Ok => $"{Fmt.Size(u.BytesProcessed)}, новых {Fmt.Size(u.DataAddedPacked)}",
-        UnitStatus.Warning => $"{Fmt.Size(u.BytesProcessed)}, новых {Fmt.Size(u.DataAddedPacked)}; {u.Message}",
-        _ => Fmt.Truncate(u.Message ?? "", 300),
-    };
+        if (u.SourceType == Copies.SyncRunner.SourceType || u.Status is UnitStatus.Failed or UnitStatus.Skipped)
+            return Fmt.Truncate(u.Message ?? "", 300);
+        var size = $"{Fmt.Size(u.BytesProcessed)}, новых {Fmt.Size(u.DataAddedPacked)}";
+        return u.Message is null ? size : $"{size}; {u.Message}";
+    }
+
+    /// <summary>«↳ ✅ копия в «NAS»: 12 ГБ → 1,5 ГБ» — для единицы с копией обычными файлами.</summary>
+    public static string? CopyLine(CopyResult? c)
+    {
+        if (c is null) return null;
+        if (c.Status == UnitStatus.Failed) return $"↳ {Icon(c.Status)} копия в «{c.Place}» не сделана: {Fmt.Truncate(c.Message ?? "", 300)}";
+        var size = c.BytesWritten > 0 && c.BytesWritten < c.Bytes * 0.95
+            ? $"{Fmt.Size(c.Bytes)} → {Fmt.Size(c.BytesWritten)}"
+            : Fmt.Size(c.BytesWritten);
+        return $"↳ {Icon(c.Status)} копия в «{c.Place}»: {size}{(c.Message is null ? "" : "; " + c.Message)}";
+    }
 }

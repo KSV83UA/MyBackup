@@ -22,6 +22,30 @@ public sealed class UnitResult
     public int Attempts { get; set; }
     public TimeSpan Duration { get; set; }
     public string? SnapshotId { get; set; }
+
+    /// <summary>Копия обычными файлами в место (если включена в задаче).</summary>
+    public CopyResult? Copy { get; set; }
+}
+
+/// <summary>Итог копии обычными файлами: куда, сколько, получилось ли.</summary>
+public sealed class CopyResult
+{
+    public string Place { get; set; } = "";
+    public UnitStatus Status { get; set; }
+    public string? Message { get; set; }
+
+    /// <summary>Где лежит копия: D:\Копии\…\UT 2026-12-12 03-00.zip или ftp://nas/….</summary>
+    public string? Location { get; set; }
+
+    /// <summary>Сколько прочитано (до сжатия).</summary>
+    public long Bytes { get; set; }
+
+    /// <summary>Сколько записано в место (после сжатия).</summary>
+    public long BytesWritten { get; set; }
+
+    public long Files { get; set; }
+    public TimeSpan Duration { get; set; }
+    public List<string> Notes { get; set; } = [];
 }
 
 public sealed class RunReport

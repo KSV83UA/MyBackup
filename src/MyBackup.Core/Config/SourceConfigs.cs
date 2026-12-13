@@ -16,6 +16,10 @@ public abstract class SourceConfig
     public string Name { get; set; } = "";
     public bool Enabled { get; set; } = true;
 
+    /// <summary>Не делать копию файлами этого источника, даже если в задаче она включена.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool NoCopy { get; set; }
+
     [JsonIgnore] public abstract string TypeName { get; }
 
     /// <summary>Имя в отчёте и в теге снимков name:…; для баз данных к нему добавляется имя базы.</summary>

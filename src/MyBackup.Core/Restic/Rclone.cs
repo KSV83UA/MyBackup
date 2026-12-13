@@ -1,9 +1,14 @@
+using System.Diagnostics;
 using System.Text.RegularExpressions;
+using MyBackup.Core.Util;
 
 namespace MyBackup.Core.Restic;
 
 /// <summary>Облако, подключённое в rclone.conf.</summary>
 public sealed record RcloneRemote(string Name, string Type);
+
+/// <summary>Хранилище restic в облаке: папка (MyBackup/сервер) и как её показать человеку.</summary>
+public sealed record CloudRepository(string Folder, string Label);
 
 /// <summary>Облако, которое умеет подключать команда MyBackup.exe cloud.</summary>
 public sealed record CloudKind(string Key, string RcloneType, string DefaultName, string Title, IReadOnlyList<string> Options);
@@ -74,6 +79,70 @@ public static partial class Rclone
         }
 
         return result;
+    }
+
+    /// <summary>Параметр облака из rclone.conf (например, client_id); токены этим не читаются — только указанный ключ.</summary>
+    public static string? RemoteOption(string configFile, string remote, string key)
+    {
+        if (!File.Exists(configFile)) return null;
+        string? section = null;
+        foreach (var raw in File.ReadLines(configFile))
+        {
+            var line = raw.Trim();
+            if (line.StartsWith('[') && line.EndsWith(']'))
+            {
+                section = line[1..^1].Trim();
+                continue;
+            }
+
+            var eq = line.IndexOf('=');
+            if (eq > 0 && section?.Equals(remote, StringComparison.OrdinalIgnoreCase) == true
+                       && line[..eq].Trim().Equals(key, StringComparison.OrdinalIgnoreCase))
+                return line[(eq + 1)..].Trim();
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Хранилища restic в папке MyBackup облака (признак — файл config): MyBackup/сервер — по одному на сервер,
+    /// и сама MyBackup — так хранил копии первый сервер до версии 0.2.6. Папки нет — пустой список.
+    /// </summary>
+    public static async Task<IReadOnlyList<CloudRepository>> FindRepositoriesAsync(string rclone, string configFile, string remote,
+        CancellationToken ct, string baseFolder = "MyBackup")
+    {
+        var psi = new ProcessStartInfo(rclone);
+        foreach (var a in new[] { "lsf", $"{remote}:{baseFolder}", "--max-depth", "2", "--files-only", "--include", "config" })
+            psi.ArgumentList.Add(a);
+        foreach (var key in psi.Environment.Keys.Where(k => k.StartsWith("RCLONE_", StringComparison.OrdinalIgnoreCase)).ToList())
+            psi.Environment.Remove(key);
+        psi.Environment["RCLONE_CONFIG"] = configFile;
+
+        var lines = new List<string>();
+        var errors = new List<string>();
+        var code = await ProcessRunner.RunAsync(psi, lines.Add, l => errors.Add(l), ct).ConfigureAwait(false);
+        if (code == 3) return []; // rclone: папка не найдена
+        if (code != 0)
+            throw new InvalidOperationException(errors.LastOrDefault(e => e.Trim().Length > 0)?.Trim() ?? $"rclone завершился с кодом {code}");
+        return ParseRepositoryList(baseFolder, lines);
+    }
+
+    /// <summary>Вывод rclone lsf: «config» — хранилище в самой папке, «Сервер/config» — в папке сервера.</summary>
+    public static IReadOnlyList<CloudRepository> ParseRepositoryList(string baseFolder, IEnumerable<string> lines)
+    {
+        var result = new List<CloudRepository>();
+        foreach (var raw in lines)
+        {
+            var line = raw.Trim();
+            if (line == "config") result.Add(new CloudRepository(baseFolder, baseFolder));
+            else if (line.EndsWith("/config", StringComparison.Ordinal) && line.Count(c => c == '/') == 1)
+            {
+                var name = line[..^"/config".Length];
+                result.Add(new CloudRepository($"{baseFolder}/{name}", name));
+            }
+        }
+
+        return result.OrderBy(r => r.Folder == baseFolder ? 1 : 0).ThenBy(r => r.Label, StringComparer.CurrentCultureIgnoreCase).ToList();
     }
 
     /// <summary>

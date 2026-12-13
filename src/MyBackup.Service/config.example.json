@@ -53,6 +53,12 @@
     "urls": [ "http://127.0.0.1:8480" ]
   },
 
+  // Места для копий обычными файлами (необязательно) — дополнение к restic, без шифрования.
+  // "places": [
+  //   { "name": "NAS", "type": "folder", "path": "\\\\nas\\backup" },
+  //   { "name": "FTP", "type": "ftp", "host": "ftp.example.ru", "user": "backup", "password": "dpapi:...", "path": "/backup" }
+  // ],
+
   "jobs": [
     {
       "name": "nightly",
@@ -77,6 +83,11 @@
       ],
       // Для append-only хранилища очистка выполняется на стороне хранилища, здесь — false.
       "retention": { "applyFromClient": false, "keepDaily": 7, "keepWeekly": 4, "keepMonthly": 12 }
+      // Копия каждого источника обычными файлами (.bak, .dt, zip папок и баз 1С) в место «NAS»:
+      // , "copy": { "place": "NAS", "keepDays": 7 }
     }
+    // Задача «Синхронизация папки» (без restic): выгрузки SQL на NAS, в папке 3 дня, на NAS 30:
+    // , { "name": "sql-nas", "schedule": "0 23 * * *",
+    //     "sync": { "source": "D:\\SQLBackup", "place": "NAS", "mode": "copy", "sourceKeepDays": 3, "targetKeepDays": 30 } }
   ]
 }

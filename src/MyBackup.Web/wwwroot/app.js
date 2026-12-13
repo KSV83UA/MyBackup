@@ -525,6 +525,11 @@ const ROUTES = [
   [/^#\/settings(?:\/(\w+))?$/, pageSettings],
 ];
 
+// Режим восстановления (MyBackup.exe restore на компьютере оператора): только снимки.
+const RESTORE_NAV = [['#/snapshots', 'snapshots', 'Снимки']];
+const RESTORE_ROUTES = [[/^#\/snapshots$/, pageSnapshots]];
+const restoreMode = () => S.session?.restoreMode === true;
+
 function renderLogin(message) {
   clearTimeout(S.pollTimer);
   document.querySelectorAll('.modal-back').forEach(m => m.remove());
@@ -553,6 +558,10 @@ function renderLogin(message) {
   },
   h('div', { class: 'login-logo' }, logo(),
     h('div', null, h('div', { class: 'brand-name' }, 'MyBackup'), h('div', { class: 'muted small' }, s.serverName || ''))),
+  s.restoreMode
+    ? h('div', { class: 'notice info' }, h('span', null,
+      'Откройте ссылку для входа из окна MyBackup — она там напечатана. Или вставьте сюда её часть после «#login=».'))
+    : null,
   s.passwordSet === false
     ? h('div', { class: 'notice warn' }, h('span', null,
       'Пароль веб-интерфейса ещё не задан. На сервере в PowerShell от имени администратора выполните:',
@@ -567,16 +576,21 @@ function renderLogin(message) {
 function renderShell() {
   const root = $('#root');
   root.className = 'app';
-  fill(root, 
+  const rm = restoreMode();
+  fill(root,
     h('aside', { class: 'side' },
-      h('a', { class: 'brand', href: '#/' }, logo(),
-        h('div', null, h('div', { class: 'brand-name' }, 'MyBackup'), h('div', { class: 'brand-server', id: 'brand-server' }, S.session.serverName))),
-      h('nav', { class: 'nav', 'aria-label': 'Разделы' }, NAV.map(([href, ic, label]) =>
+      h('a', { class: 'brand', href: rm ? '#/snapshots' : '#/' }, logo(),
+        h('div', null, h('div', { class: 'brand-name' }, rm ? 'Восстановление' : 'MyBackup'),
+          h('div', { class: 'brand-server', id: 'brand-server', title: rm ? S.session.storage : null }, rm ? S.session.storage : S.session.serverName))),
+      h('nav', { class: 'nav', 'aria-label': 'Разделы' }, (rm ? RESTORE_NAV : NAV).map(([href, ic, label]) =>
         h('a', { href, class: 'nav-item', dataset: { href } }, icon(ic), h('span', null, label)))),
       h('div', { id: 'side-status' }),
       h('div', { class: 'side-foot' },
         h('span', { class: 'muted small' }, 'версия ' + S.session.version),
-        h('button', { class: 'btn ghost small', type: 'button', title: 'Выйти', onclick: logout }, icon('logout'), h('span', { class: 'btn-text' }, 'Выйти')))),
+        rm
+          ? h('button', { class: 'btn ghost small', type: 'button', title: 'Закончить и стереть вход в хранилище с этого компьютера', onclick: disconnect },
+            icon('logout'), h('span', { class: 'btn-text' }, 'Отключить'))
+          : h('button', { class: 'btn ghost small', type: 'button', title: 'Выйти', onclick: logout }, icon('logout'), h('span', { class: 'btn-text' }, 'Выйти')))),
     h('main', { class: 'main', id: 'main' }),
     h('div', { class: 'savebar', id: 'savebar', hidden: true }),
     h('div', { class: 'toasts', id: 'toasts', 'aria-live': 'polite' }));
@@ -593,21 +607,39 @@ async function logout() {
   renderLogin();
 }
 
+/** Режим восстановления: закончить работу — MyBackup стирает вход в облако и временные файлы. */
+async function disconnect() {
+  const running = S.restore?.running;
+  const ok = await confirmDialog(running
+    ? 'Идёт восстановление — оно будет прервано. Отключиться и стереть вход в хранилище с этого компьютера?'
+    : 'Закончить? Вход в хранилище и временные файлы будут стёрты с этого компьютера. Восстановленные файлы останутся.',
+  'Отключить', running);
+  if (!ok) return;
+  try { await api('POST', '/api/disconnect'); } catch { /* окно MyBackup могли уже закрыть */ }
+  clearTimeout(S.restoreTimer);
+  S.session.authenticated = false;
+  const root = $('#root');
+  root.className = 'login-wrap';
+  fill(root, h('div', { class: 'login card' },
+    h('div', { class: 'login-logo' }, logo(), h('div', { class: 'brand-name' }, 'MyBackup')),
+    h('div', { class: 'notice ok' }, icon('check'), h('span', null, 'Отключено: вход в хранилище стёрт с этого компьютера. Вкладку можно закрыть.'))));
+}
+
 function startApp() {
   renderShell();
   route();
-  pollNow();
+  if (restoreMode()) pollRestore(); else pollNow();
 }
 
 async function route() {
   if (!S.session?.authenticated) return;
   const hash = location.hash || '#/';
   let page = null, args = [];
-  for (const [re, fn] of ROUTES) {
+  for (const [re, fn] of restoreMode() ? RESTORE_ROUTES : ROUTES) {
     const m = re.exec(hash);
     if (m) { page = fn; args = m.slice(1); break; }
   }
-  if (!page) { location.hash = '#/'; return; }
+  if (!page) { location.hash = restoreMode() ? '#/snapshots' : '#/'; return; }
   document.querySelectorAll('.nav-item').forEach(a => {
     const href = a.dataset.href;
     a.classList.toggle('active', href === '#/' ? hash === '#/' || hash === '' || hash === '#' : hash.startsWith(href));
@@ -849,7 +881,8 @@ function currentCard(st) {
     c.unitTitle
       ? h('div', { class: 'unit' },
         h('div', { class: 'unit-line' }, h('b', null, c.unitTitle), h('span', { class: 'muted' }, `${c.unitIndex} из ${c.unitTotal}`),
-          c.attempt > 1 ? h('span', { class: 'badge warn' }, `попытка ${c.attempt} — после обрыва`) : null),
+          c.stage ? h('span', { class: 'badge accent' }, c.stage)
+            : c.attempt > 1 ? h('span', { class: 'badge warn' }, `попытка ${c.attempt} — после обрыва`) : null),
         progressBar(pct),
         h('div', { class: 'muted small' }, details.join(' · ')))
       : h('div', { class: 'muted' }, 'Подготовка списка источников…'),
@@ -871,7 +904,7 @@ function jobCard(j, index, st) {
       h('span', null, 'Следующий'), h('span', null, j.enabled && j.nextRun ? `${fmtDateTime(j.nextRun)} (${fmtRel(j.nextRun)})` : '—'),
       h('span', null, 'Последний'), h('span', null, last ? [statusBadge(last.status), ' ', fmtDateTime(last.started), ' · ', fmtDur(runSeconds(last))] : 'ещё не запускалась'),
       last ? [h('span', null, 'Передано'), h('span', null, fmtSize(last.uploaded) + (last.retries ? ` · повторов после обрывов: ${last.retries}` : ''))] : null,
-      h('span', null, 'Успешная копия'), h('span', { class: stale ? 'text-err' : '' }, j.lastSuccess ? `${fmtDateTime(j.lastSuccess)} (${fmtRel(j.lastSuccess)})` : '—')),
+      h('span', null, j.kind === 'sync' ? 'Успешная синхронизация' : 'Успешная копия'), h('span', { class: stale ? 'text-err' : '' }, j.lastSuccess ? `${fmtDateTime(j.lastSuccess)} (${fmtRel(j.lastSuccess)})` : '—')),
     j.blockingErrors.length
       ? h('div', { class: 'notice err small' }, icon('alert', 'sm'),
         h('span', null, `Не будет выполнена: ${j.blockingErrors[0]}${j.blockingErrors.length > 1 ? ` (и ещё ${j.blockingErrors.length - 1})` : ''}`))
@@ -949,7 +982,20 @@ function runDetails(r) {
         h('td', { class: 'num' }, fmtDur(tsToSec(u.duration))),
         h('td', null, u.message ? h('div', null, u.message) : null,
           (u.notes || []).map(n => h('div', { class: 'muted small' }, n)),
-          u.snapshotId ? h('div', { class: 'faint small mono' }, 'снимок ' + u.snapshotId.slice(0, 8)) : null)))))));
+          u.snapshotId ? h('div', { class: 'faint small mono' }, 'снимок ' + u.snapshotId.slice(0, 8)) : null,
+          copyInfo(u.copy))))))));
+}
+
+/** Строка о копии обычными файлами в подробностях запуска. */
+function copyInfo(c) {
+  if (!c) return null;
+  const size = c.status === 'Failed' ? ''
+    : c.bytesWritten > 0 && c.bytesWritten < c.bytes * 0.95 ? `${fmtSize(c.bytes)} → ${fmtSize(c.bytesWritten)}` : fmtSize(c.bytesWritten);
+  return h('div', { class: 'copy-info' },
+    h('div', { class: 'row wrap tight' }, statusBadge(c.status),
+      h('span', null, `копия в «${c.place}»${size ? ': ' + size : ''}${c.message ? ' — ' + c.message : ''}`)),
+    c.location ? h('div', { class: 'faint small mono' }, c.location) : null,
+    (c.notes || []).map(n => h('div', { class: 'muted small' }, n)));
 }
 
 /* =============== задачи =============== */
@@ -1040,14 +1086,49 @@ function sourceSummary(s) {
   }
 }
 
-function newJob() {
+function newJob(kind = 'backup') {
   const names = new Set(S.cfg.jobs.map(j => j.name.toLowerCase()));
-  let name = 'nightly', n = 2;
-  while (names.has(name.toLowerCase())) name = `job${n++}`;
-  return {
-    name, enabled: true, schedule: '0 1 * * *', maxDuration: '06:00:00', sources: [],
+  const base = kind === 'sync' ? 'sync' : 'nightly';
+  let name = base, n = 2;
+  while (names.has(name.toLowerCase())) name = `${kind === 'sync' ? 'sync' : 'job'}${n++}`;
+  const job = {
+    name, enabled: true, schedule: kind === 'sync' ? '0 23 * * *' : '0 1 * * *', maxDuration: '06:00:00', sources: [],
     retention: { applyFromClient: false, keepDaily: 7, keepWeekly: 4, keepMonthly: 12, prune: false },
   };
+  if (kind === 'sync') {
+    job.sync = { source: '', place: S.cfg.places?.[0]?.name || '', mode: 'copy', keepArchiveDays: 30, exclude: [] };
+  }
+  return job;
+}
+
+function chooseJobKind() {
+  const kinds = [
+    ['backup', 'Копирование', 'db',
+      'Базы 1С, SQL, PostgreSQL, профили, папки — в хранилище restic: шифрование, история версий, докачка. Можно добавить копию обычными файлами на NAS или FTP.'],
+    ['sync', 'Синхронизация папки', 'folder',
+      'Папка как есть — в другую папку, на NAS, FTP или SFTP. Например, папка с выгрузками SQL или документами. Без restic.'],
+  ];
+  const m = modal({
+    title: 'Какую задачу создать?', wide: true,
+    body: h('div', { class: 'type-grid' }, kinds.map(([kind, label, ic, desc]) => h('button', {
+      class: 'type-option', type: 'button', onclick: () => {
+        S.cfg.jobs.push(newJob(kind));
+        markDirty();
+        m.close();
+        location.hash = '#/jobs/' + (S.cfg.jobs.length - 1);
+      },
+    }, h('div', { class: 'source-icon t-' + (kind === 'sync' ? 'paths' : 'msSql') }, icon(ic)),
+    h('div', null, h('b', null, label), h('span', { class: 'muted small' }, desc))))),
+  });
+}
+
+function syncSummary(sync) {
+  const keep = [
+    sync.sourceKeepDays ? `в папке ${sync.sourceKeepDays} дн.` : null,
+    sync.targetKeepDays ? `в копии ${sync.targetKeepDays} дн.` : null,
+  ].filter(Boolean);
+  return `${sync.source || 'папка не указана'} → «${sync.place || '?'}»${sync.mode === 'mirror' ? ' (зеркало)' : ''}`
+    + (keep.length ? `, хранить: ${keep.join(', ')}` : '');
 }
 
 async function pageJobs(main) {
@@ -1062,7 +1143,10 @@ async function pageJobs(main) {
         h('div', { class: 'kv' },
           h('span', null, 'Расписание'), h('span', null, describeCron(j.schedule)),
           h('span', null, 'Следующий'), h('span', null, live?.nextRun && j.enabled ? fmtDateTime(live.nextRun) : '—'),
-          h('span', null, 'Источники'), h('span', null, j.sources.length ? j.sources.map(effectiveName).join(', ') : h('span', { class: 'text-err' }, 'не добавлены'))),
+          j.sync
+            ? [h('span', null, 'Синхронизация'), h('span', null, syncSummary(j.sync))]
+            : [h('span', null, 'Источники'), h('span', null, j.sources.length ? j.sources.map(effectiveName).join(', ') : h('span', { class: 'text-err' }, 'не добавлены')),
+              j.copy ? [h('span', null, 'Копия файлами'), h('span', null, `в «${j.copy.place}», хранить ${j.copy.keepDays} дн.`)] : null]),
         h('div', { class: 'card-actions' },
           h('a', { class: 'btn primary', href: '#/jobs/' + i }, 'Открыть'),
           h('button', {
@@ -1078,13 +1162,7 @@ async function pageJobs(main) {
 
   fill(main, h('div', { class: 'page' },
     pageHead('Задачи', 'Что копировать и когда. Изменения применяются после сохранения, без перезапуска службы.',
-      h('button', {
-        class: 'btn primary', type: 'button', onclick: () => {
-          jobs.push(newJob());
-          markDirty();
-          location.hash = '#/jobs/' + (jobs.length - 1);
-        },
-      }, icon('plus'), 'Новая задача')),
+      h('button', { class: 'btn primary', type: 'button', onclick: chooseJobKind }, icon('plus'), 'Новая задача')),
     configErrors(),
     list));
 }
@@ -1112,13 +1190,20 @@ async function pageJob(main, idxText) {
     h('a', { href: '#/jobs', class: 'back' }, '← Задачи'),
     h('div', { class: 'page-head' }, h('div', null, title, h('div', { class: 'sub' }, describeCron(job.schedule))), h('div', { class: 'row' }, runBtn)),
     configErrors(),
-    panel('Основное', null,
+    panel('Основное', job.sync ? 'синхронизация папки' : null,
       h('div', { class: 'form-grid' },
         field('Название задачи', inText(job, 'name', { onInput: v => { title.textContent = v || 'Без имени'; } }), 'Используется в отчётах и в команде /run в Telegram'),
-        field('Сколько времени можно докачивать', hoursInput(job, 'maxDuration'),
-          'При обрывах связи задача повторяет попытки до истечения этого времени с момента старта')),
+        job.sync
+          ? field('Сколько времени может идти синхронизация', hoursInput(job, 'maxDuration'), 'Дольше — синхронизация прерывается, следующий запуск докопирует остальное')
+          : field('Сколько времени можно докачивать', hoursInput(job, 'maxDuration'),
+            'При обрывах связи задача повторяет попытки до истечения этого времени с момента старта')),
       inSwitch(job, 'enabled', 'Запускать по расписанию', 'Выключенную задачу можно запустить вручную'),
       field('Расписание', scheduleEditor(job))),
+    job.sync ? syncPanel(job) : backupPanels(job)));
+}
+
+function backupPanels(job) {
+  return [
     h('section', { class: 'panel' },
       h('div', { class: 'panel-head' }, h('h2', { class: 'grow' }, 'Что копировать'),
         h('button', { class: 'btn primary small', type: 'button', onclick: () => addSource(job) }, icon('plus'), 'Добавить')),
@@ -1126,7 +1211,75 @@ async function pageJob(main, idxText) {
         job.sources.length
           ? h('div', { class: 'sources' }, job.sources.map((s, i) => sourceCard(job, s, i)))
           : h('div', { class: 'empty small' }, 'Источники ещё не добавлены — нажмите «Добавить».'))),
-    panel('Хранение копий', null, retentionForm(job.retention))));
+    panel('Хранение копий', 'в хранилище restic', retentionForm(job.retention)),
+    panel('Копия файлами', 'дополнительно к restic', copyForm(job)),
+  ];
+}
+
+/** Дополнительная копия обычными файлами (.bak, .dt, zip) в одно из мест. */
+function copyForm(job) {
+  const box = h('div', { class: 'stack' });
+  const render = () => {
+    const holder = { on: !!job.copy };
+    fill(box,
+      inSwitch(holder, 'on', 'Делать копию обычными файлами',
+        'Кроме хранилища restic — ещё и копия в папку, на NAS или FTP: файлы, которые открываются без MyBackup', on => {
+          if (on) job.copy = { place: S.cfg.places?.[0]?.name || '', keepDays: 7, compress: false };
+          else delete job.copy;
+          markDirty();
+          rerender(); // у источников появляется или пропадает переключатель «Копировать файлами»
+        }),
+      job.copy ? [
+        (S.cfg.places || []).length ? null : noPlacesNotice(),
+        h('div', { class: 'form-grid' },
+          field('Куда', inSelect(placeOptions(job.copy.place), job.copy.place, v => { job.copy.place = v; markDirty(); }, '')),
+          field('Хранить, дней', inNumber(job.copy, 'keepDays', { min: 1, max: 3650 }), 'Более старые копии удаляются; самая свежая копия каждого источника остаётся всегда')),
+        inSwitch(job.copy, 'compress', 'Сжимать в zip и одиночные файлы',
+          '.bak, .dt и дампы PostgreSQL. Папки, профили и файловая база 1С упаковываются в zip всегда'),
+        h('div', { class: 'hint' },
+          'Что получится: .bak, .dt и дампы — файлы как есть; папки, профили и файловая база 1С — архив zip. ',
+          'База 1С и открытые файлы читаются из теневой копии диска (если включены снимки VSS) — целиком и согласованно, без остановки базы. ',
+          'Копия делается после отправки в хранилище и даже если хранилище недоступно. Файлы не шифруются. ',
+          'Путь: место\\сервер\\задача\\источник\\имя дата.zip. У источника можно выключить «Копировать файлами».'),
+      ] : null);
+  };
+  render();
+  return box;
+}
+
+/** Задача «Синхронизация папки»: что, куда и как. */
+function syncPanel(job) {
+  const s = job.sync;
+  return panel('Что и куда', null,
+    (S.cfg.places || []).length ? null : noPlacesNotice(),
+    field('Папка', inPath(s, 'source', { mode: 'folder', title: 'Папка для синхронизации', placeholder: 'D:\\Выгрузки' }),
+      'Папка на этом сервере или сетевая \\\\сервер\\папка'),
+    h('div', { class: 'form-grid' },
+      field('Куда', inSelect(placeOptions(s.place), s.place, v => { s.place = v; markDirty(); }, '')),
+      field('Папка в месте', inText(s, 'folder', { nullable: true, placeholder: `${S.cfg.serverName || 'сервер'}/${job.name || 'задача'}` }),
+        'Пусто — «сервер/задача»')),
+    field('Режим', inSelect([
+      ['copy', 'Добавлять и обновлять — удалённое в папке остаётся в копии'],
+      ['mirror', 'Зеркало — удалённое в папке удаляется и в копии'],
+    ], s.mode || 'copy', v => {
+      s.mode = v;
+      // В зеркале копия повторяет папку — разные сроки хранения невозможны.
+      if (v === 'mirror') { delete s.sourceKeepDays; delete s.targetKeepDays; }
+      markDirty();
+      rerender();
+    }, '')),
+    s.mode === 'mirror' ? null : h('div', { class: 'form-grid' },
+      field('Хранить в папке, дней', inNumber(s, 'sourceKeepDays', { min: 1, max: 3650, nullable: true, placeholder: 'не удалять', cls: 'w-auto' }),
+        'Файлы старше удаляются из папки, когда такие же уже есть в копии. Только для папок с выгрузками (SQL, 1С), не для документов. Пусто — не удалять'),
+      field('Хранить в копии, дней', inNumber(s, 'targetKeepDays', { min: 1, max: 3650, nullable: true, placeholder: 'всё', cls: 'w-auto' }),
+        'Файлы старше удаляются из копии, если их уже нет в папке. Пусто — хранить всё')),
+    field('Прежние версии и удалённые файлы хранить, дней', inNumber(s, 'keepArchiveDays', { min: 0, max: 3650 }),
+      'Перед заменой или удалением файл откладывается в папку «… (архив)\\дата» рядом с копией. 0 — не откладывать'),
+    field('Не копировать', inLines(s, 'exclude', { placeholder: '*.tmp\n~$*\nTemp\\' }),
+      'По одной маске в строке, без учёта регистра: *.tmp — файлы на любом уровне, Temp\\ — папки, \\Temp\\ — только в корне'),
+    h('div', { class: 'hint' },
+      'Копируются новые и изменённые файлы — как есть, без шифрования и без теневой копии: файлы, открытые на запись (например, рабочая база 1С), могут не скопироваться — для них нужна задача копирования. ',
+      'В режиме зеркала пустая папка не синхронизируется, чтобы не стереть копию, если диск не подключился. Скорость отправки на FTP/SFTP ограничивается так же, как в облако.'));
 }
 
 function hoursInput(obj, key) {
@@ -1170,7 +1323,8 @@ function sourceCard(job, s, i) {
   },
   h('div', { class: 'source-icon t-' + s.type }, icon(t.icon)),
   h('div', { class: 'grow min0' }, h('div', { class: 'source-title' }, titleEl,
-    effectiveName(s) !== t.label ? h('span', { class: 'source-type' }, t.label) : null), sumEl),
+    effectiveName(s) !== t.label ? h('span', { class: 'source-type' }, t.label) : null,
+    job.copy && s.noCopy ? h('span', { class: 'source-type' }, 'без копии файлами') : null), sumEl),
   inSwitch(s, 'enabled', null, null, () => rerender()),
   h('button', { class: 'btn ghost small icon-only', type: 'button', title: 'Выше', disabled: i === 0, onclick: () => move(-1) }, icon('up')),
   h('button', { class: 'btn ghost small icon-only', type: 'button', title: 'Ниже', disabled: i === job.sources.length - 1, onclick: () => move(1) }, icon('down')),
@@ -1183,8 +1337,16 @@ function sourceCard(job, s, i) {
     },
   }, icon('trash')),
   h('span', { class: 'chev' + (open ? ' open' : '') }, icon('down')));
+  // Копия файлами включена в задаче — у каждого источника её можно выключить (например, огромный архив фото).
+  const copyToggle = job.copy
+    ? inSwitch({ on: !s.noCopy }, 'on', `Копировать файлами в «${job.copy.place}»`, null, on => {
+      if (on) delete s.noCopy; else s.noCopy = true;
+      markDirty();
+      rerender();
+    })
+    : null;
   return h('div', { class: 'source card' + (s.enabled ? '' : ' disabled') },
-    head, open ? h('div', { class: 'source-body' }, sourceForm(job, s, refreshHead)) : null);
+    head, open ? h('div', { class: 'source-body' }, sourceForm(job, s, refreshHead), copyToggle) : null);
 }
 
 function sourceForm(job, s, refreshHead) {
@@ -1825,11 +1987,16 @@ async function pageHistory(main) {
 /* =============== снимки =============== */
 
 async function pageSnapshots(main) {
+  const rm = restoreMode();
   const body = h('div', { class: 'stack' }, h('div', { class: 'loading' }, spinner(), 'Читаю список снимков из хранилища…'));
   fill(main, h('div', { class: 'page' },
-    pageHead('Снимки', 'Копии в хранилище. Восстановление — командой на сервере (кнопка «Команда»)',
-      h('button', { class: 'btn', type: 'button', onclick: () => rerender() }, icon('refresh'), 'Обновить')),
+    pageHead('Снимки', rm
+      ? 'Копии в хранилище. «Восстановить» — в папку этого компьютера, «Файлы» — посмотреть и скачать отдельные файлы'
+      : 'Копии в хранилище. Восстановление — командой на сервере (кнопка «Команда»)',
+    h('button', { class: 'btn', type: 'button', onclick: () => rerender() }, icon('refresh'), 'Обновить')),
+    rm ? h('div', { id: 'restore-banner' }) : null,
     body));
+  if (rm) renderRestore();
 
   let snaps;
   try {
@@ -1840,34 +2007,45 @@ async function pageSnapshots(main) {
   }
   if (!snaps.length) { fill(body, h('div', { class: 'card empty' }, 'Снимков пока нет.')); return; }
 
+  // В режиме восстановления видны снимки всех серверов хранилища — тогда группы по серверам.
+  const hosts = [...new Set(snaps.map(s => s.hostname || '—'))].sort((a, b) => a.localeCompare(b, 'ru'));
   const groups = new Map();
   for (const s of snaps) {
     const name = s.tags.find(t => t.startsWith('name:'))?.slice(5) || '—';
     const type = s.tags.find(t => t.startsWith('src:'))?.slice(4) || '';
-    if (!groups.has(name)) groups.set(name, { name, type, items: [] });
-    groups.get(name).items.push(s);
+    const host = s.hostname || '—';
+    const key = host + '\n' + name;
+    if (!groups.has(key)) groups.set(key, { name, type, host, items: [] });
+    groups.get(key).items.push(s);
   }
+  const sorted = [...groups.values()].sort((a, b) => a.name.localeCompare(b.name, 'ru'));
 
-  fill(body, h('div', { class: 'muted small' }, `Всего снимков: ${snaps.length}, источников: ${groups.size}`),
-    ...[...groups.values()].sort((a, b) => a.name.localeCompare(b.name, 'ru')).map(g => {
-      const latest = g.items[0];
-      const t = SOURCE_TYPES[g.type];
-      const det = h('div', { hidden: true });
-      const head = h('div', {
-        class: 'source-head', onclick: () => {
-          det.hidden = !det.hidden;
-          head.querySelector('.chev').classList.toggle('open', !det.hidden);
-          if (!det.hidden && !det.firstChild) det.append(snapshotTable(g));
-        },
-      },
-      h('div', { class: 'source-icon t-' + g.type }, icon(t?.icon || 'snapshots')),
-      h('div', { class: 'grow min0' },
-        h('div', { class: 'source-title' }, g.name, t ? h('span', { class: 'source-type' }, t.label) : null),
-        h('div', { class: 'muted small' }, `снимков: ${g.items.length} · последний ${fmtDateTime(latest.time)} (${fmtRel(latest.time)})`
-          + (latest.summary ? ` · ${fmtSize(latest.summary.totalBytesProcessed)}` : ''))),
-      h('span', { class: 'chev' }, icon('down')));
-      return h('div', { class: 'source card' }, head, det);
-    }));
+  fill(body, h('div', { class: 'muted small' }, `Всего снимков: ${snaps.length}, источников: ${groups.size}`
+    + (hosts.length > 1 ? `, серверов: ${hosts.length}` : '')),
+  ...(hosts.length > 1
+    ? hosts.flatMap(host => [h('h2', { class: 'row host-title' }, icon('server'), host),
+      ...sorted.filter(g => g.host === host).map(snapshotGroupCard)])
+    : sorted.map(snapshotGroupCard)));
+}
+
+function snapshotGroupCard(g) {
+  const latest = g.items[0];
+  const t = SOURCE_TYPES[g.type];
+  const det = h('div', { hidden: true });
+  const head = h('div', {
+    class: 'source-head', onclick: () => {
+      det.hidden = !det.hidden;
+      head.querySelector('.chev').classList.toggle('open', !det.hidden);
+      if (!det.hidden && !det.firstChild) det.append(snapshotTable(g));
+    },
+  },
+  h('div', { class: 'source-icon t-' + g.type }, icon(t?.icon || 'snapshots')),
+  h('div', { class: 'grow min0' },
+    h('div', { class: 'source-title' }, g.name, t ? h('span', { class: 'source-type' }, t.label) : null),
+    h('div', { class: 'muted small' }, `снимков: ${g.items.length} · последний ${fmtDateTime(latest.time)} (${fmtRel(latest.time)})`
+      + (latest.summary ? ` · ${fmtSize(latest.summary.totalBytesProcessed)}` : ''))),
+  h('span', { class: 'chev' }, icon('down')));
+  return h('div', { class: 'source card' }, head, det);
 }
 
 const toResticPath = p => '/' + p.replace(':', '').replace(/\\/g, '/');
@@ -1905,6 +2083,162 @@ function showRestoreCommand(g, s) {
   });
 }
 
+/* ---------- восстановление в папку (режим восстановления) ---------- */
+
+/** Что восстанавливать кнопкой в строке снимка: базу — её файл, дамп PostgreSQL — из корня, папку — её саму. */
+function restoreTarget(g, s) {
+  const path = s.paths.length === 1 ? s.paths[0] : null;
+  if (path && g.type === 'postgreSql') return { path: '/' + baseName(path), file: true, name: baseName(path) };
+  if (path && (g.type === 'msSql' || g.type === 'oneCDump')) return { path: toResticPath(path), file: true, name: baseName(path) };
+  // Один путь: папка (обычно) или файл — точно скажет сервер по снимку; имя с расширением сохраняем.
+  if (path && isAbsPath(path) && !/^[a-zA-Z]:[\\/]?$/.test(path)) return { path: toResticPath(path).replace(/\/+$/, ''), file: null, name: baseName(path) };
+  return { path: '/', file: false, name: g.name };
+}
+
+/** «Бухгалтерия (05.12.2026 01-00)», у файла дата перед расширением: «base (05.12.2026 01-00).dt». */
+function datedName(name, iso, file) {
+  const d = new Date(iso);
+  const stamp = `${pad2(d.getDate())}.${pad2(d.getMonth() + 1)}.${d.getFullYear()} ${pad2(d.getHours())}-${pad2(d.getMinutes())}`;
+  const m = file !== false ? /^(.+?)(\.[A-Za-z0-9]{1,8})$/.exec(name) : null;
+  return m ? `${m[1]} (${stamp})${m[2]}` : `${name} (${stamp})`;
+}
+
+function openRestoreDialog(t, s) {
+  const folder = h('input', {
+    type: 'text', class: 'input mono grow', spellcheck: 'false', autocomplete: 'off',
+    value: localStorage.getItem('mybackup.restoreFolder') || S.session.defaultRestoreFolder || 'C:\\Восстановление',
+  });
+  const name = h('input', { type: 'text', class: 'input', spellcheck: 'false', autocomplete: 'off', value: datedName(t.name, s.time, t.file) });
+  const preview = h('div', { class: 'hint mono' });
+  const update = () => { preview.textContent = 'Будет создано: ' + folder.value.trim().replace(/[\\/]+$/, '') + '\\' + name.value.trim(); };
+  folder.addEventListener('input', update);
+  name.addEventListener('input', update);
+  update();
+  const pick = h('button', {
+    class: 'btn', type: 'button', onclick: async () => {
+      const p = await openTreePicker({ mode: 'folder', title: 'Куда восстановить', initial: folder.value.trim() });
+      if (p) { folder.value = p; update(); }
+    },
+  }, icon('folder'), 'Выбрать…');
+  const err = h('div', { class: 'form-error', role: 'alert' });
+  const what = t.path === '/' ? 'весь снимок' : t.path;
+
+  const m = modal({
+    title: 'Восстановить в папку',
+    body: [
+      h('div', { class: 'kv' },
+        h('span', null, 'Снимок'), h('span', null, `${s.shortId} · ${fmtDateTime(s.time)}` + (s.hostname ? ` · ${s.hostname}` : '')),
+        h('span', null, 'Что'), h('span', { class: 'mono small' }, what)),
+      field('Папка на этом компьютере', h('div', { class: 'row' }, folder, pick)),
+      field('Имя', name, 'Создаётся новая папка или файл с этим именем — то, что уже лежит в папке, не трогается'),
+      preview, err],
+    actions: [
+      { label: 'Отмена', onClick: c => c() },
+      {
+        label: 'Восстановить', icon: 'download', kind: 'primary', onClick: async c => {
+          const btn = m.foot.querySelector('.btn.primary');
+          btn.disabled = true;
+          err.textContent = '';
+          try {
+            const r = await api('POST', '/api/restore', { snapshot: s.id, path: t.path, folder: folder.value.trim(), name: name.value.trim() });
+            localStorage.setItem('mybackup.restoreFolder', folder.value.trim());
+            S.restore = r.restore;
+            S.restoreHidden = null;
+            c();
+            renderRestore();
+            pollRestore();
+            toast('Восстановление началось — ход вверху страницы «Снимки»');
+          } catch (e) {
+            err.textContent = e.message;
+            btn.disabled = false;
+          }
+        },
+      }],
+  });
+}
+
+async function pollRestore() {
+  clearTimeout(S.restoreTimer);
+  if (!S.session?.authenticated) return;
+  const was = S.restore;
+  try {
+    S.restore = (await api('GET', '/api/restore')).restore;
+  } catch (e) {
+    if (e.status === 401) return;
+  }
+  const r = S.restore;
+  if (was?.running && r && !r.running && was.startedAt === r.startedAt) {
+    if (r.error) toast('Не удалось восстановить: ' + r.error, 'err', 10000);
+    else if (!r.cancelled) toast('Восстановлено: ' + r.target, 'ok', 10000);
+  }
+  renderRestore();
+  if (r?.running) S.restoreTimer = setTimeout(pollRestore, 1500);
+}
+
+function renderRestore() {
+  const r = S.restore;
+  const pct = r?.percent != null ? Math.round(r.percent * 100) : null;
+  const side = $('#side-status');
+  if (side) {
+    if (r?.running) {
+      side.className = 'side-status';
+      fill(side,
+        h('div', { class: 'row' }, h('span', { class: 'dot run' }), h('b', { class: 'ellipsis' }, 'Восстановление'), pct != null ? h('span', { class: 'right' }, pct + '%') : null),
+        h('div', { class: 'muted ellipsis', title: r.target }, baseName(r.target)),
+        progressBar(pct));
+    } else { fill(side); side.className = ''; }
+  }
+
+  const box = $('#restore-banner');
+  if (!box) return;
+  if (!r || S.restoreHidden === r.startedAt) { fill(box); return; }
+  const hide = h('button', { class: 'btn ghost icon-only small', type: 'button', title: 'Скрыть', onclick: () => { S.restoreHidden = r.startedAt; renderRestore(); } }, icon('x'));
+
+  if (r.running) {
+    const elapsed = (Date.now() - new Date(r.startedAt)) / 1000;
+    const parts = [
+      r.totalBytes ? `${fmtSize(r.bytesDone || 0)} из ${fmtSize(r.totalBytes)}` : r.bytesDone ? fmtSize(r.bytesDone) : 'подготовка…',
+      !r.isFile && r.totalFiles ? `файлов ${r.filesDone || 0} из ${r.totalFiles}` : null,
+      `идёт ${fmtDur(elapsed)}`,
+    ].filter(Boolean);
+    fill(box, h('div', { class: 'card pad stack' },
+      h('div', { class: 'row' }, h('span', { class: 'dot run' }), h('b', { class: 'grow ellipsis' }, 'Восстанавливается: ', h('span', { class: 'mono' }, r.target)),
+        pct != null ? h('b', null, pct + '%') : null,
+        h('button', {
+          class: 'btn small', type: 'button', onclick: async () => {
+            if (!await confirmDialog('Остановить восстановление?', 'Остановить', true)) return;
+            try { await api('POST', '/api/restore/cancel'); } catch (e) { toast(e.message, 'err'); }
+            pollRestore();
+          },
+        }, icon('stop'), 'Остановить')),
+      progressBar(pct),
+      h('div', { class: 'muted small' }, parts.join(' · '), '. Окно MyBackup не закрывайте до конца восстановления.')));
+    return;
+  }
+
+  if (r.error) {
+    fill(box, h('div', { class: 'notice err' }, icon('alert'),
+      h('span', null, 'Не удалось восстановить ', h('span', { class: 'mono' }, r.target), ': ', r.error,
+        r.isFile ? '' : '. Частично восстановленные файлы остались в этой папке — её можно удалить и попробовать снова.'), hide));
+    return;
+  }
+  if (r.cancelled) {
+    fill(box, h('div', { class: 'notice warn' }, icon('info'),
+      h('span', null, 'Восстановление остановлено: ', h('span', { class: 'mono' }, r.target),
+        r.isFile ? '' : '. Частично восстановленные файлы остались в этой папке — её можно удалить.'), hide));
+    return;
+  }
+  fill(box, h('div', { class: 'notice ok' }, icon('check'),
+    h('span', null, 'Восстановлено: ', h('span', { class: 'mono' }, r.target),
+      r.totalBytes ? ` (${fmtSize(r.totalBytes)})` : ''),
+    h('button', {
+      class: 'btn small', type: 'button', onclick: async () => {
+        try { await api('POST', '/api/restore/open'); } catch (e) { toast(e.message, 'err'); }
+      },
+    }, icon('folder'), 'Открыть в Проводнике'),
+    hide));
+}
+
 /** Просмотр снимка по папкам и скачивание: файл — как есть, папка — zip-архивом. */
 function openSnapshotBrowser(g, s) {
   const crumbs = h('div');
@@ -1928,8 +2262,12 @@ function openSnapshotBrowser(g, s) {
               h('td', { class: 'num' }, isDir ? '' : fmtSize(e.size)),
               h('td', { class: 'nowrap muted' }, e.mtime ? fmtDateTime(e.mtime) : ''),
               h('td', { class: 'num' }, isDir || e.type === 'file'
-                ? h('a', { class: 'btn small', href: link(e.path, e.type, isDir ? null : e.size), download: true, title: isDir ? 'Скачать папку zip-архивом' : 'Скачать файл' },
-                  icon('download'), isDir ? 'zip' : 'Скачать')
+                ? h('div', { class: 'row nowrap', style: { justifyContent: 'flex-end' } },
+                  h('a', { class: 'btn small', href: link(e.path, e.type, isDir ? null : e.size), download: true, title: isDir ? 'Скачать папку zip-архивом' : 'Скачать файл' },
+                    icon('download'), isDir ? 'zip' : 'Скачать'),
+                  restoreMode()
+                    ? h('button', { class: 'btn small', type: 'button', title: 'Восстановить в папку этого компьютера', onclick: () => openRestoreDialog({ path: e.path, file: !isDir, name: e.name }, s) }, 'Восстановить')
+                    : null)
                 : null));
           }))))
         : h('div', { class: 'muted' }, 'Папка пуста.'));
@@ -1948,14 +2286,18 @@ function openSnapshotBrowser(g, s) {
         i === parts.length - 1 ? h('b', null, label(p, i)) : h('button', { class: 'link', type: 'button', onclick: () => load(target) }, label(p, i)));
     });
     fill(crumbs, h('div', { class: 'row wrap' }, items,
-      path !== '/' ? h('a', { class: 'btn small right', href: link(path, 'dir'), download: true }, icon('download'), 'Вся папка (zip)') : null));
+      path !== '/' ? h('a', { class: 'btn small right', href: link(path, 'dir'), download: true }, icon('download'), 'Вся папка (zip)') : null,
+      path !== '/' && restoreMode()
+        ? h('button', { class: 'btn small', type: 'button', onclick: () => openRestoreDialog({ path, file: false, name: baseName(path) }, s) }, 'Восстановить папку')
+        : null));
   };
 
   modal({
     title: `Файлы снимка ${s.shortId} · ${fmtDateTime(s.time)}`, wide: true,
     body: [
-      h('p', { class: 'hint', style: { margin: '0' } },
-        'Файл скачивается как есть, папка — zip-архивом, в папку загрузок браузера. Большие базы удобнее восстанавливать командой (кнопка «Команда»).'),
+      h('p', { class: 'hint', style: { margin: '0' } }, restoreMode()
+        ? '«Скачать» — в папку загрузок браузера (папка — zip-архивом). «Восстановить» — в выбранную папку этого компьютера, удобнее для больших баз и папок.'
+        : 'Файл скачивается как есть, папка — zip-архивом, в папку загрузок браузера. Большие базы удобнее восстанавливать командой (кнопка «Команда»).'),
       crumbs, list,
     ],
   });
@@ -1973,12 +2315,15 @@ function snapshotTable(g) {
       h('td', { class: 'mono small' }, s.shortId),
       h('td', null, h('div', { class: 'row' },
         h('button', { class: 'btn small primary', type: 'button', onclick: () => openSnapshotBrowser(g, s) }, icon('folder'), 'Файлы'),
-        h('button', { class: 'btn small', type: 'button', onclick: () => showRestoreCommand(g, s) }, 'Команда')))))))));
+        restoreMode()
+          ? h('button', { class: 'btn small', type: 'button', title: 'Восстановить в папку этого компьютера', onclick: () => openRestoreDialog(restoreTarget(g, s), s) }, icon('download'), 'Восстановить')
+          : h('button', { class: 'btn small', type: 'button', onclick: () => showRestoreCommand(g, s) }, 'Команда')))))))));
 }
 
 /* =============== настройки =============== */
 
-const SETTINGS_TABS = [['storage', 'Хранилище'], ['network', 'Скорость и повторы'], ['telegram', 'Telegram'], ['access', 'Доступ']];
+const SETTINGS_TABS = [['storage', 'Хранилище'], ['places', 'Места для копий'], ['network', 'Скорость и повторы'], ['telegram', 'Telegram'],
+  ['access', 'Доступ'], ['emergency', 'На случай аварии']];
 
 async function pageSettings(main, tab) {
   await ensureConfig();
@@ -1986,9 +2331,11 @@ async function pageSettings(main, tab) {
   const c = S.cfg;
   const content = {
     storage: () => settingsStorage(c),
+    places: () => settingsPlaces(c),
     network: () => settingsNetwork(c),
     telegram: () => settingsTelegram(c),
     access: () => settingsAccess(c),
+    emergency: () => settingsEmergency(),
   }[tab]();
   fill(main, h('div', { class: 'page' },
     pageHead('Настройки', S.cfgMeta.path),
@@ -2136,6 +2483,146 @@ function envEditor(r) {
   r.environment ||= {};
   render();
   return box;
+}
+
+/* =============== места для копий обычными файлами =============== */
+
+const PLACE_TYPES = [['folder', 'Папка на сервере или в сети'], ['ftp', 'FTP / FTPS'], ['sftp', 'SFTP']];
+const samePlace = (a, b) => (a || '').trim().toLowerCase() === (b || '').trim().toLowerCase();
+
+/** Задачи, которые пишут в место: копия файлами или синхронизация. */
+function placeUsers(name) {
+  return S.cfg.jobs.filter(j => (j.copy && samePlace(j.copy.place, name)) || (j.sync && samePlace(j.sync.place, name)));
+}
+
+function placeSummary(p) {
+  if (!p) return '';
+  if (p.type === 'folder') return p.path || 'папка не указана';
+  const scheme = p.type === 'sftp' ? 'sftp' : p.ftpTls === 'none' ? 'ftp' : 'ftps';
+  return p.host ? `${scheme}://${p.host}${p.port ? ':' + p.port : ''}/${(p.path || '').replace(/^[\\/]+/, '')}` : 'сервер не указан';
+}
+
+/** Варианты для выбора места; уже выбранное, но удалённое место остаётся в списке с пометкой. */
+function placeOptions(current) {
+  const places = S.cfg.places || [];
+  const opts = places.map(p => [p.name, `${p.name} — ${placeSummary(p)}`]);
+  if (!current) opts.unshift(['', '— выберите место —']);
+  else if (!places.some(p => samePlace(p.name, current))) opts.unshift([current, `${current} — не найдено в настройках`]);
+  return opts;
+}
+
+const noPlacesNotice = () => h('div', { class: 'notice warn small' }, icon('info', 'sm'),
+  h('span', null, 'Мест для копий ещё нет — добавьте папку, NAS или FTP в настройках.'),
+  h('a', { href: '#/settings/places', class: 'link' }, 'Настройки → Места для копий'));
+
+function newPlace() {
+  const names = new Set((S.cfg.places || []).map(p => p.name.toLowerCase()));
+  let name = 'NAS', n = 2;
+  while (names.has(name.toLowerCase())) name = `NAS ${n++}`;
+  return { name, type: 'folder', path: '', ftpTls: 'explicit', skipCertificateCheck: false };
+}
+
+function settingsPlaces(c) {
+  c.places ??= [];
+  const list = h('div', { class: 'stack' });
+  const render = () => fill(list, c.places.length
+    ? c.places.map((p, i) => placeCard(c, p, i, render))
+    : h('div', { class: 'card empty small' }, 'Мест пока нет.'));
+  render();
+  return h('div', { class: 'stack' },
+    panel('Места для копий', 'обычные файлы, не restic',
+      h('div', { class: 'hint' },
+        'Сюда задачи кладут копии обычными файлами: .bak, .dt, архивы zip папок и базы 1С — их можно открыть без MyBackup. ',
+        'Это дополнение к хранилищу restic, а не замена: файлы не шифруются и хранятся без истории версий, поэтому доступ к месту ограничьте. ',
+        'Место выбирается в задаче («Копия файлами») или в задаче «Синхронизация папки».'),
+      list,
+      h('div', null, h('button', {
+        class: 'btn primary', type: 'button', onclick: () => { c.places.push(newPlace()); markDirty(); render(); },
+      }, icon('plus'), 'Добавить место'))));
+}
+
+function placeCard(c, p, i, render) {
+  const result = h('div');
+  const users = placeUsers(p.name);
+  // Переименование места переносится в задачи, которые на него ссылаются.
+  let current = p.name;
+  const nameInput = inText(p, 'name', {
+    onInput: v => {
+      for (const j of c.jobs) {
+        if (j.copy && samePlace(j.copy.place, current)) j.copy.place = v;
+        if (j.sync && samePlace(j.sync.place, current)) j.sync.place = v;
+      }
+      current = v;
+    },
+  });
+
+  const typeFields = () => {
+    if (p.type === 'folder') {
+      return [
+        field('Папка', inPath(p, 'path', { mode: 'folder', title: 'Папка для копий', placeholder: 'E:\\Копии или \\\\nas\\backup' }),
+          'Другой диск этого сервера или сетевая папка \\\\сервер\\папка (NAS, другой сервер)'),
+        h('div', { class: 'form-grid' },
+          field('Логин для сетевой папки', inText(p, 'user', { nullable: true, placeholder: 'NAS\\backup' }),
+            'Только если сервер не в домене. В домене логин не нужен: дайте доступ к папке на запись компьютеру СЕРВЕР$ — служба работает от его имени'),
+          field('Пароль', inSecret(p, 'password'))),
+      ];
+    }
+    const ftp = p.type === 'ftp';
+    return [
+      h('div', { class: 'form-grid' },
+        field('Сервер', inText(p, 'host', { placeholder: 'nas.local или 192.168.1.10' }), 'Без ftp:// и папки'),
+        field('Порт', inNumber(p, 'port', { min: 1, max: 65535, nullable: true, placeholder: ftp ? (p.ftpTls === 'implicit' ? '990' : '21') : '22' })),
+        field('Логин', inText(p, 'user')),
+        field('Пароль', inSecret(p, 'password')),
+        field('Папка на сервере', inText(p, 'path', { mono: true, placeholder: '/backup' }), 'Пусто — домашняя папка пользователя')),
+      ftp ? field('Шифрование', inSelect([
+        ['explicit', 'FTPS — TLS по команде (рекомендуется)'], ['implicit', 'FTPS — TLS сразу (обычно порт 990)'],
+        ['none', 'без шифрования — пароль и файлы видны в сети'],
+      ], p.ftpTls || 'explicit', v => { p.ftpTls = v; markDirty(); render(); }, '')) : null,
+      ftp && p.ftpTls !== 'none'
+        ? inSwitch(p, 'skipCertificateCheck', 'Не проверять сертификат', 'Для NAS с самоподписанным сертификатом. Включайте, только если проверка не проходит')
+        : null,
+    ];
+  };
+
+  const test = h('button', {
+    class: 'btn', type: 'button', onclick: async () => {
+      if (isDirty()) { fill(result, saveFirstNotice()); return; }
+      test.disabled = true;
+      fill(result, h('div', { class: 'row muted' }, spinner(), 'Записываю проверочный файл…'));
+      try {
+        const x = await api('POST', '/api/places/test', { name: p.name });
+        fill(result, x.ok
+          ? h('div', { class: 'notice ok small' }, icon('check', 'sm'), h('span', null, `Запись работает: ${x.location}`))
+          : errorBox('Не получилось: ' + x.error));
+      } catch (e) {
+        fill(result, errorBox(e.message));
+      }
+      test.disabled = false;
+    },
+  }, icon('refresh'), 'Проверить');
+
+  const remove = h('button', {
+    class: 'btn ghost', type: 'button', onclick: async () => {
+      const used = placeUsers(p.name);
+      const text = used.length
+        ? `Место «${p.name}» используется в задачах: ${used.map(j => j.name).join(', ')}. Копии туда перестанут делаться, пока не выбрать другое место. Удалить? Уже сделанные копии останутся на месте.`
+        : `Удалить место «${p.name}» из настроек? Уже сделанные копии останутся на месте.`;
+      if (!await confirmDialog(text, 'Удалить', true)) return;
+      c.places.splice(i, 1);
+      markDirty();
+      render();
+    },
+  }, icon('trash'), 'Удалить');
+
+  return h('div', { class: 'card place-card stack' },
+    h('div', { class: 'form-grid' },
+      field('Название', nameInput, 'По нему место выбирается в задачах'),
+      field('Тип', inSelect(PLACE_TYPES, p.type, v => { p.type = v; markDirty(); render(); }, ''))),
+    typeFields(),
+    h('div', { class: 'muted small' }, users.length ? `Используется: ${users.map(j => j.name).join(', ')}` : 'Пока не используется в задачах'),
+    h('div', { class: 'row wrap' }, test, remove, h('span', { class: 'hint' }, 'Проверяются сохранённые настройки: записать, найти и удалить файл')),
+    result);
 }
 
 const KIB_PER_MBIT = 1e6 / 8 / 1024;
@@ -2317,14 +2804,114 @@ function settingsAccess(c) {
       h('code', { class: 'block' }, '& "C:\\Program Files\\MyBackup\\MyBackup.exe" web-password')));
 }
 
+/* =============== на случай аварии =============== */
+
+const RELEASES_URL = 'https://github.com/KSV83UA/MyBackup/releases/latest';
+
+/**
+ * Памятка: всё, что нужно, чтобы восстановить данные на другом компьютере, если сервер погибнет. Пароль хранилища
+ * приходит только после повторного ввода пароля веб-интерфейса и не сохраняется в браузере.
+ */
+function settingsEmergency() {
+  const out = h('div');
+  const pw = h('input', { type: 'password', class: 'input', autocomplete: 'current-password', style: { maxWidth: '320px' } });
+  const err = h('div', { class: 'form-error', role: 'alert' });
+  const btn = h('button', { class: 'btn primary', type: 'submit' }, icon('key'), 'Показать памятку');
+  const form = h('form', {
+    class: 'stack', onsubmit: async e => {
+      e.preventDefault();
+      if (isDirty()) { err.textContent = 'Сначала сохраните или отмените изменения настроек — памятка составляется по сохранённым.'; return; }
+      btn.disabled = true;
+      err.textContent = '';
+      try {
+        const d = await api('POST', '/api/emergency', { password: pw.value });
+        pw.value = '';
+        fill(out, emergencySheet(d, () => fill(out)));
+        out.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      } catch (ex) {
+        err.textContent = ex.message;
+        pw.select();
+      }
+      btn.disabled = false;
+    },
+  },
+  field('Пароль веб-интерфейса', pw, 'Ещё раз — памятка содержит пароль хранилища. Её открытие записывается в журнал службы и сообщается в Telegram, если он настроен.'),
+  err, h('div', null, btn));
+
+  return h('div', { class: 'stack' },
+    panel('Если сервер выйдет из строя', null,
+      h('div', { class: 'stack' },
+        h('p', { style: { margin: '0' } },
+          'Копии можно восстановить на любом компьютере с Windows — без установки, с флешки или из папки «Загрузки». Нужны только адрес и пароль хранилища: без пароля копии не прочитать никому, в том числе вам.'),
+        h('p', { style: { margin: '0' } },
+          'Распечатайте памятку и храните отдельно от сервера — в сейфе, вместе с другими важными паролями.'),
+        form)),
+    out);
+}
+
+function emergencySheet(d, close) {
+  const created = new Date(d.createdAt);
+  const row = (k, v, cls) => [h('div', { class: 'k' }, k), h('div', { class: 'v ' + (cls || '') }, v)];
+  const cloud = d.cloud;
+  const where = cloud
+    ? [...row('Облако', cloud.title), ...row('Аккаунт', h('span', { class: 'blank' }, '')),
+      ...row('Папка в облаке', cloud.folder, 'mono')]
+    : row('Адрес хранилища', d.repository, 'mono');
+  const env = Object.entries(d.environment || {});
+
+  const steps = [
+    ['Скачайте MyBackup на компьютер, где будете восстанавливать: ', h('span', { class: 'mono' }, RELEASES_URL),
+      ' — файл MyBackup-…-win-x64.zip. Распакуйте архив целиком (правой кнопкой → «Извлечь все»).'],
+    ['Запустите ', h('b', null, 'Восстановление.cmd'), ' из распакованной папки. Устанавливать ничего не нужно, права администратора не нужны.'],
+    cloud
+      ? [`Выберите «${cloud.title}» и войдите в браузере в аккаунт, указанный выше.`
+        + (cloud.clientId ? ' Когда спросят ID и секрет клиента Google — введите их из этой памятки.' : '')
+        + ` Если MyBackup найдёт копии нескольких серверов — выберите ${cloud.folder}.`]
+      : ['Выберите «Другое» и введите адрес хранилища' + (env.length ? ' и ключи доступа' : '') + ' из этой памятки.'],
+    ['Введите пароль хранилища. Откроется браузер со списком снимков.'],
+    ['Нажмите «Восстановить» у нужного снимка и выберите папку. Когда закончите — «Отключить»: вход в хранилище сотрётся с этого компьютера.'],
+  ];
+
+  return h('div', { class: 'stack' },
+    h('div', { class: 'row wrap no-print' },
+      h('button', { class: 'btn primary', type: 'button', onclick: () => window.print() }, icon('export'), 'Печать'),
+      h('button', { class: 'btn', type: 'button', onclick: close }, icon('x'), 'Скрыть'),
+      h('span', { class: 'hint grow' }, 'Не сохраняйте памятку файлом на этом сервере и не отправляйте почтой без шифрования.')),
+    h('div', { class: 'card pad emergency-sheet print-area' },
+      h('h2', null, 'MyBackup — восстановление на случай аварии'),
+      h('div', { class: 'muted small' }, `Сервер «${d.serverName || '—'}» · составлено ${pad2(created.getDate())}.${pad2(created.getMonth() + 1)}.${created.getFullYear()} · MyBackup ${d.version}`),
+      h('div', { class: 'sheet-grid' },
+        ...where,
+        ...row('Пароль хранилища', d.password, 'mono secret'),
+        ...(cloud?.clientId ? [...row('ID клиента Google', cloud.clientId, 'mono'),
+          ...row('Секрет клиента', cloud.clientSecret || h('span', { class: 'blank' }, ''), 'mono')] : []),
+        ...env.flatMap(([k, v]) => row(k, v, 'mono'))),
+      h('div', { class: 'notice warn small' }, icon('alert'),
+        h('span', null, 'Кто знает этот пароль и имеет доступ к хранилищу, может прочитать все копии. Храните лист как ключ от сейфа.')),
+      h('h3', null, 'Как восстановить'),
+      h('ol', { class: 'sheet-steps' }, steps.map(s => h('li', null, ...s))),
+      h('div', { class: 'muted small' }, 'Пока сервер работает, отдельные файлы проще скачать в его веб-интерфейсе: «Снимки» → «Файлы».')));
+}
+
 /* =============== запуск =============== */
 
 (async function boot() {
+  // Режим восстановления: окно MyBackup открывает браузер по ссылке с одноразовым паролем — входим сами
+  // и сразу убираем пароль из адреса, чтобы он не остался в истории браузера.
+  const token = /^#login=([\w-]+)$/.exec(location.hash)?.[1];
+  if (token) history.replaceState(null, '', location.pathname + '#/snapshots');
   try {
     S.session = await api('GET', '/api/session');
+    if (token && !S.session.authenticated) {
+      try {
+        await api('POST', '/api/login', { password: token });
+        S.session = await api('GET', '/api/session');
+      } catch { /* ссылка от прошлого запуска — покажем вход */ }
+    }
   } catch (e) {
     $('#root').replaceChildren(errorBox(e.message));
     return;
   }
+  if (S.session.restoreMode) document.title = 'MyBackup — восстановление';
   if (S.session.authenticated) startApp(); else renderLogin();
 })();

@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using Microsoft.Extensions.Logging;
 using MyBackup.Core.Config;
+using MyBackup.Core.Copies;
 using MyBackup.Core.Restic;
 using MyBackup.Core.Sources;
 using MyBackup.Core.Util;
@@ -12,6 +13,9 @@ public interface IJobProgress
     void OnUnitStarted(string unitTitle, int index, int total);
     void OnAttempt(int attempt) { }
     void OnStatus(ResticStatus status);
+
+    /// <summary>Что делается внутри единицы сверх restic, например «копия в «NAS»»; null — снова restic.</summary>
+    void OnStage(string? stage) { }
 
     /// <summary>Почему задача прервана, если её остановили вручную; null — остановка службы.</summary>
     string? CancelReason => null;
@@ -57,13 +61,14 @@ public sealed class JobRunner
         _logger.LogInformation("Задача {Job} запущена ({Trigger})", job.Name, trigger);
 
         // 1. Разбираем источники на единицы копирования.
-        var units = new List<BackupUnit>();
+        var units = new List<(BackupUnit Unit, bool Copy)>();
         foreach (var sourceConfig in job.Sources.Where(s => s.Enabled))
         {
             var source = SourceFactory.Create(sourceConfig);
             try
             {
-                units.AddRange(await source.PlanAsync(ctx, report.Notes, ct).ConfigureAwait(false));
+                units.AddRange((await source.PlanAsync(ctx, report.Notes, ct).ConfigureAwait(false))
+                    .Select(u => (u, job.Copy is not null && !sourceConfig.NoCopy)));
             }
             catch (Exception e)
             {
@@ -76,12 +81,16 @@ public sealed class JobRunner
             }
         }
 
-        // 2. Копируем по одной.
+        // 2. Копируем по одной. Копия обычными файлами (если включена) — после restic, не ограничена временем
+        //    задачи и делается, даже если хранилище restic недоступно.
+        await using var copier = job.Copy is null
+            ? null
+            : new FileCopier(_config, job, report.Started, _logger, _bandwidth.RcloneLimit());
         string? fatalError = null;
         for (var i = 0; i < units.Count; i++)
         {
-            var unit = units[i];
-            if (ct.IsCancellationRequested || fatalError is not null)
+            var (unit, copy) = units[i];
+            if (ct.IsCancellationRequested || fatalError is not null && !copy)
             {
                 report.Units.Add(new UnitResult
                 {
@@ -92,7 +101,8 @@ public sealed class JobRunner
             }
 
             progress?.OnUnitStarted(unit.Title, i + 1, units.Count);
-            var (result, fatal) = await ExecuteUnitAsync(unit, ctx, deadline, progress, ct).ConfigureAwait(false);
+            var (result, fatal) = await ExecuteUnitAsync(unit, ctx, deadline, progress, copy ? copier : null, fatalError, ct)
+                .ConfigureAwait(false);
             report.Units.Add(result);
             if (fatal) fatalError = result.Message;
         }
@@ -117,8 +127,10 @@ public sealed class JobRunner
         return report;
     }
 
+    /// <param name="copier">копия обычными файлами после restic; null — не нужна</param>
+    /// <param name="skipRestic">restic не запускать (хранилище недоступно) — только копия файлами; текст — причина</param>
     private async Task<(UnitResult Result, bool Fatal)> ExecuteUnitAsync(BackupUnit unit, BackupContext ctx,
-        DateTime deadline, IJobProgress? progress, CancellationToken ct)
+        DateTime deadline, IJobProgress? progress, FileCopier? copier, string? skipRestic, CancellationToken ct)
     {
         var sw = Stopwatch.StartNew();
         var result = new UnitResult { Title = unit.Title, SourceType = unit.SourceType };
@@ -146,10 +158,16 @@ public sealed class JobRunner
                 return (result, false);
             }
 
+            if (skipRestic is not null)
+            {
+                result.Status = UnitStatus.Failed;
+                result.Message = skipRestic;
+            }
+
             string? lastError = null;
             var unlocked = false;
             var failed = 0;
-            while (true)
+            while (skipRestic is null)
             {
                 ct.ThrowIfCancellationRequested();
                 var now = _now();
@@ -239,6 +257,14 @@ public sealed class JobRunner
                 }
 
                 await Task.Delay(delay, ct).ConfigureAwait(false);
+            }
+
+            if (copier is not null)
+            {
+                ct.ThrowIfCancellationRequested();
+                result.Copy = await copier.CopyAsync(unit, request, progress, ct).ConfigureAwait(false);
+                if (result.Copy.Status is UnitStatus.Failed or UnitStatus.Warning && result.Status == UnitStatus.Ok)
+                    result.Status = UnitStatus.Warning;
             }
         }
         catch (Exception) when (ct.IsCancellationRequested)

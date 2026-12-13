@@ -29,6 +29,26 @@ public sealed class WebUiContext
     public required ILoggerFactory LoggerFactory { get; init; }
     public DateTimeOffset StartedAt { get; init; } = DateTimeOffset.Now;
 
+    /// <summary>
+    /// Режим восстановления на другом компьютере (MyBackup.exe restore): только снимки, скачивание и восстановление
+    /// в папку этого компьютера; настроек, задач и копирования нет.
+    /// </summary>
+    public bool RestoreMode { get; init; }
+
+    /// <summary>Режим восстановления: что подключено, для заголовка («OneDrive · MyBackup/Сервер»).</summary>
+    public string? StorageLabel { get; init; }
+
+    /// <summary>Режим восстановления: кнопка «Отключить» — завершить работу и стереть вход в облако.</summary>
+    public Action? Disconnect { get; init; }
+
+    internal RestoreTracker Restores { get; } = new();
+
+    /// <summary>Идёт восстановление в папку (режим восстановления).</summary>
+    public bool RestoreRunning => Restores.Running;
+
+    /// <summary>Остановить восстановление в папку; false — ничего не шло.</summary>
+    public bool CancelRestore() => Restores.Cancel();
+
     public static string Version
     {
         get
@@ -58,16 +78,19 @@ public static class WebUi
         builder.Logging.AddProvider(new ForwardingLoggerProvider(ctx.LoggerFactory));
         builder.Services.AddSingleton(ctx);
 
-        // Ключи для cookie входа — в папке данных службы, зашифрованы DPAPI компьютера.
-        builder.Services.AddDataProtection()
-            .SetApplicationName("MyBackup")
-            .PersistKeysToFileSystem(new DirectoryInfo(ctx.Store.Current.WebKeysDirectory))
-            .ProtectKeysWithDpapi(protectToLocalMachine: true);
+        // Ключи для cookie входа — в папке данных службы, зашифрованы DPAPI компьютера. В режиме восстановления — только
+        // в памяти: вход действует, пока открыто окно MyBackup, и на диске ничего не остаётся.
+        var protection = builder.Services.AddDataProtection().SetApplicationName("MyBackup");
+        if (ctx.RestoreMode) protection.UseEphemeralDataProtectionProvider();
+        else
+            protection.PersistKeysToFileSystem(new DirectoryInfo(ctx.Store.Current.WebKeysDirectory))
+                .ProtectKeysWithDpapi(protectToLocalMachine: true);
 
         builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
             .AddCookie(o =>
             {
-                o.Cookie.Name = "MyBackup.Auth";
+                // Своё имя: cookie на 127.0.0.1 общие для всех портов, а здесь может работать и служба MyBackup.
+                o.Cookie.Name = ctx.RestoreMode ? "MyBackup.Restore" : "MyBackup.Auth";
                 o.Cookie.HttpOnly = true;
                 o.Cookie.SameSite = SameSiteMode.Strict;
                 o.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;

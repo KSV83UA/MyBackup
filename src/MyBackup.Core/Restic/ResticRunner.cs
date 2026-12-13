@@ -7,11 +7,13 @@ using MyBackup.Core.Util;
 
 namespace MyBackup.Core.Restic;
 
-public sealed class ResticSettings
+public sealed record ResticSettings
 {
     public required string ExecutablePath { get; init; }
     public required string Repository { get; init; }
     public required string Password { get; init; }
+
+    /// <summary>Название сервера (--host); пусто — снимки всех серверов (режим восстановления).</summary>
     public required string Host { get; init; }
     public string? CacheDirectory { get; init; }
     public required string TempDirectory { get; init; }
@@ -190,7 +192,8 @@ public sealed class ResticRunner(ResticSettings settings, ILogger logger)
 
     public async Task<IReadOnlyList<ResticSnapshot>> SnapshotsAsync(IReadOnlyCollection<string>? tags, CancellationToken ct)
     {
-        var args = new List<string> { "snapshots", "--json", "--no-lock", "--host=" + settings.Host };
+        var args = new List<string> { "snapshots", "--json", "--no-lock" };
+        if (!string.IsNullOrEmpty(settings.Host)) args.Add("--host=" + settings.Host);
         if (tags is { Count: > 0 })
         {
             args.Add("--tag");
@@ -229,8 +232,8 @@ public sealed class ResticRunner(ResticSettings settings, ILogger logger)
         return count;
     }
 
-    /// <summary>Содержимое одной папки снимка (без вложенных).</summary>
-    public async Task<IReadOnlyList<ResticNode>> LsAsync(string snapshot, string path, CancellationToken ct)
+    /// <summary>Содержимое одной папки снимка (без вложенных); с <paramref name="includeSelf"/> — и сама папка или файл.</summary>
+    public async Task<IReadOnlyList<ResticNode>> LsAsync(string snapshot, string path, CancellationToken ct, bool includeSelf = false)
     {
         var r = await RunAsync(["ls", "--json", "--no-lock", snapshot, path], ct, quiet: true).ConfigureAwait(false);
         if (!r.Success) throw new InvalidOperationException(r.ErrorMessage ?? ResticJson.DescribeExitCode(r.ExitCode));
@@ -243,7 +246,7 @@ public sealed class ResticRunner(ResticSettings settings, ILogger logger)
             using var doc = JsonDocument.Parse(line);
             if (!doc.RootElement.TryGetProperty("struct_type", out var st) || st.GetString() != "node") continue;
             var node = doc.RootElement.Deserialize<ResticNode>(ResticJson.Options);
-            if (node is null || node.Path.TrimEnd('/') == self) continue; // сама запрошенная папка
+            if (node is null || !includeSelf && node.Path.TrimEnd('/') == self) continue; // сама запрошенная папка
             nodes.Add(node);
         }
 
@@ -299,6 +302,83 @@ public sealed class ResticRunner(ResticSettings settings, ILogger logger)
         {
             var message = errors.Split('\n').Select(l => l.Trim()).LastOrDefault(l => l.Length > 0);
             throw new InvalidOperationException(message ?? ResticJson.DescribeExitCode(process.ExitCode));
+        }
+    }
+
+    /// <summary>
+    /// Папка снимка (или весь снимок, path = "/") — в папку <paramref name="target"/>: restic restore "id:путь" --target.
+    /// Ход восстановления — из JSON-вывода restic, примерно раз в 5 секунд.
+    /// </summary>
+    public async Task RestoreFolderAsync(string snapshotId, string path, string target, Action<RestoreProgress>? progress,
+        CancellationToken ct)
+    {
+        var snapshot = path == "/" ? snapshotId : $"{snapshotId}:{path.TrimEnd('/')}";
+        string? lastError = null;
+        var stderr = new List<string>();
+        var code = await ProcessRunner.RunAsync(
+            CreateStartInfo(["restore", "--json", "--no-lock", snapshot, "--target", target], null),
+            line =>
+            {
+                var p = RestoreProgress.TryParse(line, out var error);
+                if (p is not null) progress?.Invoke(p);
+                if (error is not null) lastError = error;
+            },
+            line =>
+            {
+                var msg = ResticJson.TryParse(line);
+                if (msg?.MessageType is "exit_error" or "error") lastError = msg.MessageType == "error" ? msg.ErrorText : msg.Message;
+                else if (!string.IsNullOrWhiteSpace(line)) lock (stderr) stderr.Add(line.Trim());
+            }, ct).ConfigureAwait(false);
+
+        if (code != 0)
+            throw new InvalidOperationException(lastError ?? stderr.LastOrDefault() ?? ResticJson.DescribeExitCode(code));
+    }
+
+    /// <summary>
+    /// Файл из снимка (.bak, .dt, дамп PostgreSQL) — в файл <paramref name="targetFile"/> через restic dump:
+    /// restore с --include воссоздал бы всю цепочку папок. Пишется во временный файл, готовый переименовывается.
+    /// </summary>
+    public async Task RestoreFileAsync(string snapshotId, string path, long? size, string targetFile,
+        Action<RestoreProgress>? progress, CancellationToken ct)
+    {
+        var part = targetFile + ".part";
+        var counting = new CountingStream(new FileStream(part, FileMode.CreateNew, FileAccess.Write, FileShare.Read, 1 << 20));
+        using var stop = new CancellationTokenSource();
+        var reporter = Task.Run(async () =>
+        {
+            try
+            {
+                while (true)
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(2), stop.Token).ConfigureAwait(false);
+                    progress?.Invoke(RestoreProgress.ForFile(counting.Written, size));
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // готово
+            }
+        }, CancellationToken.None);
+
+        try
+        {
+            await using (counting)
+            {
+                await DumpAsync(snapshotId, path, asZip: false, counting, ct).ConfigureAwait(false);
+            }
+
+            File.Move(part, targetFile);
+            progress?.Invoke(RestoreProgress.ForFile(counting.Written, counting.Written));
+        }
+        catch
+        {
+            TryDelete(part);
+            throw;
+        }
+        finally
+        {
+            await stop.CancelAsync().ConfigureAwait(false);
+            await reporter.ConfigureAwait(false);
         }
     }
 

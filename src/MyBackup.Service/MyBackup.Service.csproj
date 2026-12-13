@@ -22,6 +22,8 @@
     <None Include="..\..\tools\restic\restic.exe" Link="restic.exe" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" Condition="Exists('..\..\tools\restic\restic.exe')" />
     <None Include="..\..\tools\rclone\rclone.exe" Link="rclone.exe" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" Condition="Exists('..\..\tools\rclone\rclone.exe')" />
     <None Include="..\..\deploy\install-service.ps1" Link="install-service.ps1" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
+    <!-- Двойной щелчок на любом компьютере — восстановление без установки (MyBackup.exe restore). -->
+    <None Include="..\..\deploy\Восстановление.cmd" Link="Восстановление.cmd" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
   </ItemGroup>
 
   <ItemGroup>

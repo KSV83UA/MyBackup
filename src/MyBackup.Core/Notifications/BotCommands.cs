@@ -75,6 +75,7 @@ public static class BotCommands
             if (cur.UnitTitle is not null)
             {
                 sb.Append(E(cur.UnitTitle)).Append(" (").Append(cur.UnitIndex).Append(" из ").Append(cur.UnitTotal).Append(')');
+                if (cur.Stage is not null) sb.Append(" · ").Append(E(cur.Stage));
                 if (cur.Status is { } s)
                 {
                     sb.Append(" · ").Append((s.PercentDone * 100).ToString("0", Fmt.Ru)).Append('%');

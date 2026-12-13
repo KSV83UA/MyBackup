@@ -24,7 +24,12 @@ public sealed class TestWebHost : IAsyncDisposable
     public WebPasswordStore PasswordStore { get; }
     public WebApplication App { get; }
 
-    public TestWebHost()
+    /// <summary>Режим восстановления: «Отключить» в браузере.</summary>
+    public bool Disconnected { get; private set; }
+
+    /// <param name="restoreMode">как MyBackup.exe restore на компьютере оператора</param>
+    /// <param name="configure">поправить настройки до запуска (например, настоящее хранилище)</param>
+    public TestWebHost(bool restoreMode = false, Action<AppConfig>? configure = null)
     {
         Directory.CreateDirectory(Root);
         var config = new AppConfig
@@ -50,6 +55,7 @@ public sealed class TestWebHost : IAsyncDisposable
                 },
             ],
         };
+        configure?.Invoke(config);
         var path = Path.Combine(Root, "config.json");
         File.WriteAllText(path, ConfigLoader.Serialize(config));
 
@@ -61,6 +67,8 @@ public sealed class TestWebHost : IAsyncDisposable
         {
             Store = Store, Queue = Queue, Schedule = new ScheduleInfo(), History = new HistoryStore(Store.Current.HistoryFile),
             Telegram = new TelegramHub(Store, NullLogger.Instance), Password = PasswordStore, LoggerFactory = NullLoggerFactory.Instance,
+            RestoreMode = restoreMode, StorageLabel = restoreMode ? "OneDrive · MyBackup/Склад" : null,
+            Disconnect = restoreMode ? () => Disconnected = true : null,
         };
         App = WebUi.Build(ctx, b => b.WebHost.UseTestServer());
         App.StartAsync().GetAwaiter().GetResult();

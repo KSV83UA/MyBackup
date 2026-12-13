@@ -33,8 +33,17 @@ public static class ProfileDiscovery
 
     private static bool IsHiveLoaded(string sid)
     {
-        using var key = Registry.Users.OpenSubKey(sid);
-        return key is not null;
+        try
+        {
+            using var key = Registry.Users.OpenSubKey(sid);
+            return key is not null;
+        }
+        catch (Exception e) when (e is System.Security.SecurityException or UnauthorizedAccessException)
+        {
+            // Чужой раздел реестра без прав администратора (запуск из консоли, не службой) — как будто не загружен:
+            // берутся стандартные папки профиля, а не перенаправленные.
+            return false;
+        }
     }
 }
 

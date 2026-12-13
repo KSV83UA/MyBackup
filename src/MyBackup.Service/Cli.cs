@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using MyBackup.Core.Config;
+using MyBackup.Core.Copies;
 using MyBackup.Core.Jobs;
 using MyBackup.Core.Notifications;
 using MyBackup.Core.Restic;
@@ -26,6 +27,9 @@ internal static class Cli
           protect <текст>      зашифровать пароль для config.json (значение dpapi:...)
           telegram-test        проверить бота; без allowedChatIds — показать chat_id написавших боту
           web-password         задать пароль веб-интерфейса (спросит дважды)
+          restore [--no-browser] [--client-id ID]
+                               восстановить данные из копии на ЭТОМ компьютере, когда сервер недоступен:
+                               подключение к хранилищу, пароль — и «Снимки» в браузере (без установки)
           cloud gdrive|onedrive [имя] [--relogin] [--client-id ID]
                                подключить Google Диск или OneDrive для хранилища (вход через браузер)
           restic <аргументы>   выполнить restic с настройками хранилища (например, restore)
@@ -59,7 +63,9 @@ internal static class Cli
         {
             return command switch
             {
+                null when RestoreMode.ShouldOffer(configPath) => await RestoreMode.OfferAsync(configPath),
                 null or "service" => await ServiceHost.RunAsync(configPath),
+                "restore" => await RestoreMode.RunAsync(rest),
                 "help" or "-h" or "--help" or "/?" => Print(Usage, 0),
                 "protect" => Protect(rest),
                 "check" => await CheckAsync(configPath),
@@ -199,7 +205,7 @@ internal static class Cli
     }
 
     /// <summary>Вопрос rclone, на который нельзя ответить автоматически, — пользователю в консоли.</summary>
-    private static string? AskRcloneQuestion(RcloneQuestionOption option)
+    internal static string? AskRcloneQuestion(RcloneQuestionOption option)
     {
         Console.WriteLine();
         switch (option.Name)
@@ -234,7 +240,7 @@ internal static class Cli
         return int.TryParse(answer, out var n) && n >= 1 && n <= option.Examples.Count ? option.Examples[n - 1].Value : answer;
     }
 
-    private static bool Confirm(string question)
+    internal static bool Confirm(string question)
     {
         Console.Write($"{question} [y/n]: ");
         var answer = Console.ReadLine()?.Trim().ToLowerInvariant();
@@ -298,8 +304,9 @@ internal static class Cli
         return 0;
     }
 
-    private static string ReadHidden()
+    internal static string ReadHidden()
     {
+        if (Console.IsInputRedirected) return Console.ReadLine() ?? "";
         var sb = new System.Text.StringBuilder();
         while (true)
         {
@@ -335,90 +342,119 @@ internal static class Cli
         foreach (var e in errors) Console.WriteLine("  ✗ " + e);
         if (errors.Count == 0) Console.WriteLine("  ✓ ошибок нет");
 
+        // Места для копий обычными файлами: записать, найти и удалить проверочный файл.
+        var placesOk = true;
+        foreach (var p in config.Places)
+        {
+            try
+            {
+                await using var place = await Place.OpenAsync(p, config, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance,
+                    CancellationToken.None);
+                Console.WriteLine($"Место {p.Name}: ✓ запись работает — {await place.TestAsync(CancellationToken.None)}");
+            }
+            catch (Exception e)
+            {
+                Console.WriteLine($"Место {p.Name}: ✗ {e.Message}");
+                placesOk = false;
+            }
+        }
+
         // Ошибки Telegram, веб-интерфейса или отдельной задачи не мешают проверить хранилище.
-        if (ConfigLoader.ValidateStorage(config).Count > 0)
+        // Задачам синхронизации restic не нужен: если других задач нет, хранилище не проверяется.
+        var resticNeeded = config.Jobs.Count == 0 || config.Jobs.Any(j => !j.IsSync);
+        if (resticNeeded && ConfigLoader.ValidateStorage(config).Count > 0)
         {
             Console.WriteLine("Хранилище не проверяется, пока не исправлены ошибки restic, retry или bandwidth выше.");
             return 2;
         }
 
-        var ok = errors.Count == 0;
-        var (restic, _, log) = CreateRunner(config);
-        using (log)
+        var ok = errors.Count == 0 && placesOk;
+        if (resticNeeded)
         {
-            Console.WriteLine($"restic: {restic.Settings.ExecutablePath}");
-            if (!File.Exists(restic.Settings.ExecutablePath))
+            var (restic, _, log) = CreateRunner(config);
+            using (log)
             {
-                Console.WriteLine("  ✗ файл не найден");
-                return 1;
-            }
-
-            var version = await restic.RunAsync(["version"], CancellationToken.None);
-            Console.WriteLine("  ✓ " + version.Stdout.Trim());
-
-            Console.WriteLine($"Хранилище: {ConfigMasking.MaskUrl(config.Restic.Repository)}");
-            if (Rclone.IsRcloneRepository(restic.Settings.Repository))
-            {
-                var remote = Rclone.RemoteName(restic.Settings.Repository);
-                var connected = Rclone.ListRemotes(config.RcloneConfigFile).Any(r => r.Name.Equals(remote, StringComparison.OrdinalIgnoreCase));
-                Console.WriteLine(File.Exists(restic.Settings.RcloneExecutable) ? $"  ✓ rclone: {restic.Settings.RcloneExecutable}" : $"  ✗ не найден rclone: {restic.Settings.RcloneExecutable}");
-                Console.WriteLine(connected ? $"  ✓ облако «{remote}» подключено" : $"  ✗ облако «{remote}» не подключено — выполните MyBackup.exe cloud gdrive (или onedrive)");
-            }
-            var (exists, error) = await restic.RepositoryExistsAsync(CancellationToken.None);
-            Console.WriteLine(exists switch
-            {
-                true => "  ✓ доступно",
-                false => "  ✗ не создано — выполните MyBackup.exe init",
-                null => $"  ✗ недоступно: {error}",
-            });
-            ok &= exists == true;
-
-            Console.WriteLine(SystemInfo.IsAdministrator()
-                ? "VSS: ✓ есть права администратора"
-                : "VSS: ✗ нет прав администратора (служба работает как LocalSystem — там права есть)");
-
-            if (config.Telegram.Enabled && !ConfigLoader.TelegramConfigured(config))
-                Console.WriteLine("Telegram: не настроен (нет токена бота) — отчёты не отправляются");
-            else if (config.Telegram.Enabled)
-            {
-                try
+                Console.WriteLine($"restic: {restic.Settings.ExecutablePath}");
+                if (!File.Exists(restic.Settings.ExecutablePath))
                 {
-                    using var tg = new TelegramClient(Secrets.Reveal(config.Telegram.BotToken), Secrets.Reveal(config.Telegram.Proxy),
-                        config.Telegram.ApiBaseUrl);
-                    var me = await tg.GetMeAsync(CancellationToken.None);
-                    Console.WriteLine($"Telegram: ✓ бот @{me?.Username}");
-                }
-                catch (Exception e)
-                {
-                    Console.WriteLine($"Telegram: ✗ {e.Message}");
-                    ok = false;
-                }
-            }
-
-            if (config.Web.Enabled)
-            {
-                var passwordSet = new WebPasswordStore(config.WebPasswordFile).IsSet;
-                Console.WriteLine($"Веб-интерфейс: {string.Join(", ", config.Web.Urls)}");
-                Console.WriteLine(passwordSet ? "  ✓ пароль задан" : "  ✗ пароль не задан — выполните MyBackup.exe web-password");
-                ok &= passwordSet;
-            }
-
-            foreach (var job in config.Jobs)
-            {
-                string when;
-                try
-                {
-                    var next = Cronos.CronExpression.Parse(job.Schedule).GetNextOccurrence(DateTimeOffset.Now, TimeZoneInfo.Local);
-                    when = job.Enabled ? $"следующий запуск {next?.ToLocalTime():dd.MM.yyyy HH:mm}" : "отключена";
-                }
-                catch (Cronos.CronFormatException)
-                {
-                    when = $"неверное расписание «{job.Schedule}»";
+                    Console.WriteLine("  ✗ файл не найден");
+                    return 1;
                 }
 
-                var blocked = ConfigLoader.ValidateForRun(config, job).Count > 0 ? " — ✗ не будет выполняться (см. ошибки выше)" : "";
-                Console.WriteLine($"Задача {job.Name}: {when}, источников: {job.Sources.Count}{blocked}");
+                var version = await restic.RunAsync(["version"], CancellationToken.None);
+                Console.WriteLine("  ✓ " + version.Stdout.Trim());
+
+                Console.WriteLine($"Хранилище: {ConfigMasking.MaskUrl(config.Restic.Repository)}");
+                if (Rclone.IsRcloneRepository(restic.Settings.Repository))
+                {
+                    var remote = Rclone.RemoteName(restic.Settings.Repository);
+                    var connected = Rclone.ListRemotes(config.RcloneConfigFile).Any(r => r.Name.Equals(remote, StringComparison.OrdinalIgnoreCase));
+                    Console.WriteLine(File.Exists(restic.Settings.RcloneExecutable) ? $"  ✓ rclone: {restic.Settings.RcloneExecutable}" : $"  ✗ не найден rclone: {restic.Settings.RcloneExecutable}");
+                    Console.WriteLine(connected ? $"  ✓ облако «{remote}» подключено" : $"  ✗ облако «{remote}» не подключено — выполните MyBackup.exe cloud gdrive (или onedrive)");
+                }
+                var (exists, error) = await restic.RepositoryExistsAsync(CancellationToken.None);
+                Console.WriteLine(exists switch
+                {
+                    true => "  ✓ доступно",
+                    false => "  ✗ не создано — выполните MyBackup.exe init",
+                    null => $"  ✗ недоступно: {error}",
+                });
+                ok &= exists == true;
             }
+        }
+        else
+            Console.WriteLine("Хранилище restic: не используется — все задачи только синхронизируют папки");
+
+        Console.WriteLine(SystemInfo.IsAdministrator()
+            ? "VSS: ✓ есть права администратора"
+            : "VSS: ✗ нет прав администратора (служба работает как LocalSystem — там права есть)");
+
+        if (config.Telegram.Enabled && !ConfigLoader.TelegramConfigured(config))
+            Console.WriteLine("Telegram: не настроен (нет токена бота) — отчёты не отправляются");
+        else if (config.Telegram.Enabled)
+        {
+            try
+            {
+                using var tg = new TelegramClient(Secrets.Reveal(config.Telegram.BotToken), Secrets.Reveal(config.Telegram.Proxy),
+                    config.Telegram.ApiBaseUrl);
+                var me = await tg.GetMeAsync(CancellationToken.None);
+                Console.WriteLine($"Telegram: ✓ бот @{me?.Username}");
+            }
+            catch (Exception e)
+            {
+                Console.WriteLine($"Telegram: ✗ {e.Message}");
+                ok = false;
+            }
+        }
+
+        if (config.Web.Enabled)
+        {
+            var passwordSet = new WebPasswordStore(config.WebPasswordFile).IsSet;
+            Console.WriteLine($"Веб-интерфейс: {string.Join(", ", config.Web.Urls)}");
+            Console.WriteLine(passwordSet ? "  ✓ пароль задан" : "  ✗ пароль не задан — выполните MyBackup.exe web-password");
+            ok &= passwordSet;
+        }
+
+        foreach (var job in config.Jobs)
+        {
+            string when;
+            try
+            {
+                var next = Cronos.CronExpression.Parse(job.Schedule).GetNextOccurrence(DateTimeOffset.Now, TimeZoneInfo.Local);
+                when = job.Enabled ? $"следующий запуск {next?.ToLocalTime():dd.MM.yyyy HH:mm}" : "отключена";
+            }
+            catch (Cronos.CronFormatException)
+            {
+                when = $"неверное расписание «{job.Schedule}»";
+            }
+
+            var blocked = ConfigLoader.ValidateForRun(config, job).Count > 0 ? " — ✗ не будет выполняться (см. ошибки выше)" : "";
+            var what = job.Sync is { } sync
+                ? $"синхронизация {sync.Source} → «{sync.Place}»" +
+                  (sync.SourceKeepDays is { } sd ? $", в папке хранить {sd} дн." : "") +
+                  (sync.TargetKeepDays is { } td ? $", в копии {td} дн." : "")
+                : $"источников: {job.Sources.Count}";
+            Console.WriteLine($"Задача {job.Name}: {when}, {what}{blocked}");
         }
 
         return ok ? 0 : 1;
@@ -445,7 +481,8 @@ internal static class Cli
 
     private static async Task<int> RunJobAsync(string path, List<string> rest)
     {
-        var config = LoadValid(path);
+        // Ошибки хранилища restic проверяет ValidateForRun ниже: синхронизации папки хранилище не нужно.
+        var config = ConfigLoader.Load(path);
         var job = rest.Count > 0
             ? config.Jobs.FirstOrDefault(j => j.Name.Equals(rest[0], StringComparison.OrdinalIgnoreCase))
             : config.Jobs.Count == 1 ? config.Jobs[0] : null;
@@ -459,11 +496,12 @@ internal static class Cli
             return Print($"Задачу {job.Name} нельзя выполнить: в её настройках ошибки.", 2);
         }
 
-        var (restic, logger, log) = CreateRunner(config);
+        var log = Logging.Create(config, console: true);
+        var logger = new SerilogLoggerFactory(log, dispose: true).CreateLogger("MyBackup");
         using (log)
         using (var cts = CancelOnCtrlC())
         {
-            var report = await new JobRunner(config, restic, logger).RunAsync(job, "вручную", null, cts.Token);
+            var report = await JobExecution.RunAsync(config, job, "вручную", null, logger, cts.Token);
             new HistoryStore(config.HistoryFile).Append(report);
             Console.WriteLine();
             Console.WriteLine(ReportFormatter.ToPlainText(report));

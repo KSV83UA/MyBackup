@@ -20,6 +20,7 @@ public static partial class ConfigMasking
         c.Telegram.BotToken = MaskPlain(c.Telegram.BotToken);
         c.Telegram.Proxy = c.Telegram.Proxy is null ? null : MaskUrl(c.Telegram.Proxy);
         c.Web.CertificatePassword = c.Web.CertificatePassword is null ? null : MaskPlain(c.Web.CertificatePassword);
+        foreach (var place in c.Places) place.Password = place.Password is null ? null : MaskPlain(place.Password);
 
         foreach (var source in c.Jobs.SelectMany(j => j.Sources))
         {
@@ -60,6 +61,15 @@ public static partial class ConfigMasking
         if (c.Web.CertificatePassword is not null)
             c.Web.CertificatePassword = Resolve(c.Web.CertificatePassword, current.Web.CertificatePassword, Kind.Plain,
                 "web.certificatePassword", errors);
+
+        for (var i = 0; i < c.Places.Count; i++)
+        {
+            var place = c.Places[i];
+            if (place.Password is null) continue;
+            var old = current.Places.FirstOrDefault(p => p.Name.Equals(place.Name, StringComparison.OrdinalIgnoreCase))
+                      ?? (i < current.Places.Count ? current.Places[i] : null);
+            place.Password = Resolve(place.Password, old?.Password, Kind.Plain, $"место {place.Name}: пароль", errors);
+        }
 
         for (var j = 0; j < c.Jobs.Count; j++)
         {

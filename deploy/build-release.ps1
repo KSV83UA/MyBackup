@@ -38,7 +38,7 @@ Remove-Item $folder, $zip, "$zip.sha256" -Recurse -Force -ErrorAction SilentlyCo
 
 Invoke-Checked 'Сборка' { dotnet publish (Join-Path $root 'src\MyBackup.Service') -c Release -o $folder --nologo }
 
-foreach ($file in 'MyBackup.exe', 'restic.exe', 'rclone.exe', 'config.example.json', 'install-service.ps1') {
+foreach ($file in 'MyBackup.exe', 'restic.exe', 'rclone.exe', 'config.example.json', 'install-service.ps1', 'Восстановление.cmd') {
     if (-not (Test-Path (Join-Path $folder $file))) { throw "В сборке нет $file" }
 }
 

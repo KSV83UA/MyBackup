@@ -48,8 +48,7 @@ internal sealed class JobWorker(
                                 $"▶️ <b>{Fmt.HtmlEscape(config.ServerName)}</b>: запуск {Fmt.HtmlEscape(job.Name)} ({Fmt.HtmlEscape(request.Trigger)})",
                                 ct);
 
-                        var restic = new ResticRunner(ResticSettings.FromConfig(config), logger);
-                        report = await new JobRunner(config, restic, logger).RunAsync(job, request.Trigger, status, jobToken);
+                        report = await JobExecution.RunAsync(config, job, request.Trigger, status, logger, jobToken);
                     }
 
                     history.Append(report);

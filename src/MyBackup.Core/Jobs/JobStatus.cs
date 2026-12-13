@@ -12,7 +12,8 @@ public sealed record JobStatusSnapshot(
     DateTimeOffset? UnitStartedAt,
     int Attempt,
     ResticStatus? Status,
-    string? CancelRequestedBy);
+    string? CancelRequestedBy,
+    string? Stage = null);
 
 /// <summary>Текущее состояние выполняемой задачи для /status и веб-интерфейса.</summary>
 public sealed class JobStatus(string jobName, string trigger) : IJobProgress
@@ -25,6 +26,7 @@ public sealed class JobStatus(string jobName, string trigger) : IJobProgress
     private int _attempt;
     private ResticStatus? _status;
     private string? _cancelBy;
+    private string? _stage;
 
     public string JobName => jobName;
     public DateTimeOffset StartedAt { get; } = DateTimeOffset.Now;
@@ -47,6 +49,7 @@ public sealed class JobStatus(string jobName, string trigger) : IJobProgress
             _unitStarted = DateTimeOffset.Now;
             _attempt = 0;
             _status = null;
+            _stage = null;
         }
     }
 
@@ -64,6 +67,15 @@ public sealed class JobStatus(string jobName, string trigger) : IJobProgress
         lock (_lock) _status = status;
     }
 
+    public void OnStage(string? stage)
+    {
+        lock (_lock)
+        {
+            _stage = stage;
+            _status = null;
+        }
+    }
+
     public void RequestCancel(string by)
     {
         lock (_lock) _cancelBy ??= by;
@@ -73,6 +85,6 @@ public sealed class JobStatus(string jobName, string trigger) : IJobProgress
     {
         lock (_lock)
             return new JobStatusSnapshot(jobName, trigger, StartedAt, _unit, _index, _total, _unitStarted, _attempt,
-                _status, _cancelBy);
+                _status, _cancelBy, _stage);
     }
 }
