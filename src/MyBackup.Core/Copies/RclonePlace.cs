@@ -200,6 +200,9 @@ internal sealed class RclonePlace : Place
             try
             {
                 if (!_process.WaitForExit(TimeSpan.FromSeconds(15)) || _process.ExitCode == 0) return e;
+                // С таймаутом WaitForExit не ждёт, пока дочитается вывод rclone: строка с причиной могла не успеть
+                // прийти, и в сообщение попадала служебная «Config file … not found». Без таймаута — дождётся.
+                _process.WaitForExit();
             }
             catch (InvalidOperationException)
             {

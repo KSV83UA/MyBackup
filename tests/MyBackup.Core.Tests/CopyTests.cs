@@ -176,6 +176,18 @@ public class CopyUnitTests
     }
 
     [Fact]
+    public void RcloneErrorTextSkipsMissingConfigNotice()
+    {
+        // Без rclone.conf (служба без облака, сервер сборки) rclone первой строкой пишет NOTICE — это не причина.
+        const string notice = @"2026/12/14 10:23:00 NOTICE: Config file ""C:\Users\x\AppData\Roaming\rclone\rclone.conf"" not found - using defaults";
+        Assert.Equal("rclone завершился с кодом 1", RcloneCli.ErrorText([notice], 1));
+        Assert.Equal("couldn't connect: 530 Login incorrect.",
+            RcloneCli.ErrorText([notice, "2026/12/14 10:23:01 couldn't connect: 530 Login incorrect."], 1));
+        Assert.Equal("ERROR : UT.bak: 530 Login incorrect.",
+            RcloneCli.ErrorText([notice, "2026/12/14 10:23:01 ERROR : UT.bak: 530 Login incorrect.", "2026/12/14 10:23:01 NOTICE: done"], 1));
+    }
+
+    [Fact]
     public void SyncStatsFromRcloneJsonLog()
     {
         var stats = new SyncRunner.SyncStats();

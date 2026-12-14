@@ -134,12 +134,16 @@ internal static class RcloneCli
     /// <summary>Понятная строка ошибки из вывода rclone: последняя строка ERROR/Failed без даты.</summary>
     public static string ErrorText(IEnumerable<string> stderr, int code)
     {
-        var lines = stderr.Select(Strip).Where(l => l.Length > 0).ToList();
+        var lines = stderr.Select(Strip).Where(l => l.Length > 0 && !IsNoConfigNotice(l)).ToList();
         var line = lines.LastOrDefault(l => l.StartsWith("ERROR", StringComparison.Ordinal) || l.StartsWith("Failed", StringComparison.Ordinal)
                                             || l.StartsWith("CRITICAL", StringComparison.Ordinal))
                    ?? lines.LastOrDefault();
         return line is null ? $"rclone завершился с кодом {code}" : Fmt.Truncate(line, 400);
     }
+
+    // «NOTICE: Config file "…\rclone.conf" not found - using defaults» — не причина ошибки: местам FTP/SFTP файл не нужен.
+    private static bool IsNoConfigNotice(string line) =>
+        line.StartsWith("NOTICE: Config file", StringComparison.Ordinal) && line.Contains("not found", StringComparison.Ordinal);
 
     // «2026/12/12 10:25:00 ERROR : file: text» → «ERROR : file: text»
     private static string Strip(string line)
