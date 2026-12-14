@@ -6,6 +6,7 @@ using MyBackup.Core.Notifications;
 using MyBackup.Core.Restic;
 using MyBackup.Core.Sources;
 using MyBackup.Core.Util;
+using MyBackup.Core.Watch;
 using Serilog.Extensions.Logging;
 
 namespace MyBackup.Service;
@@ -24,6 +25,7 @@ internal static class Cli
           run [задача]         выполнить задачу сейчас и показать отчёт
           snapshots [имя]      список снимков (имя — фильтр по источнику)
           profiles             какие профили и папки пользователей будут скопированы
+          bases                найти базы 1С и SQL, которые не копирует ни одна задача
           protect <текст>      зашифровать пароль для config.json (значение dpapi:...)
           telegram-test        проверить бота; без allowedChatIds — показать chat_id написавших боту
           web-password         задать пароль веб-интерфейса (спросит дважды)
@@ -73,6 +75,7 @@ internal static class Cli
                 "run" => await RunJobAsync(configPath, rest),
                 "snapshots" => await SnapshotsAsync(configPath, rest),
                 "profiles" => Profiles(configPath),
+                "bases" => await BasesAsync(configPath),
                 "telegram-test" => await TelegramTestAsync(configPath),
                 "web-password" => WebPassword(configPath, rest),
                 "cloud" => await CloudAsync(configPath, rest),
@@ -549,6 +552,25 @@ internal static class Cli
             Console.WriteLine($"Всего снимков: {rows.Count}");
             return 0;
         }
+    }
+
+    private static async Task<int> BasesAsync(string path)
+    {
+        var config = File.Exists(path) ? ConfigLoader.Load(path) : new AppConfig();
+        Console.WriteLine("Поиск баз 1С и SQL, которые не копирует ни одна задача…");
+        var r = await new BaseWatch().FindAsync(config, CancellationToken.None);
+        foreach (var c in r.Checked) Console.WriteLine("  · " + c);
+        foreach (var e in r.Errors) Console.WriteLine("  ✗ " + e);
+        if (r.Items.Count == 0)
+        {
+            Console.WriteLine("  ✓ все найденные базы копируются");
+            return 0;
+        }
+
+        Console.WriteLine($"Не копируются ({r.Items.Count}):");
+        foreach (var i in r.Items) Console.WriteLine("  ! " + i.Describe());
+        Console.WriteLine("Добавьте их в задачу или в «Не напоминать» (watch.ignore) — в веб-интерфейсе на сводке.");
+        return 1;
     }
 
     private static int Profiles(string path)

@@ -2,6 +2,7 @@ using System.Text;
 using MyBackup.Core.Config;
 using MyBackup.Core.Jobs;
 using MyBackup.Core.Util;
+using MyBackup.Core.Watch;
 
 namespace MyBackup.Core.Notifications;
 
@@ -18,9 +19,12 @@ public sealed class BotContext
 
     /// <summary>Остановить выполняемую задачу; false — ничего не выполняется.</summary>
     public Func<string, bool>? Cancel { get; init; }
+
+    /// <summary>Последняя проверка контроля баз; null — контроль выключен.</summary>
+    public Func<WatchResult?>? Watch { get; init; }
 }
 
-/// <summary>Команды Telegram-бота: /status, /last, /run, /jobs, /help. Ответ — HTML.</summary>
+/// <summary>Команды Telegram-бота: /status, /last, /run, /stop, /jobs, /bases, /help. Ответ — HTML.</summary>
 public static class BotCommands
 {
     public static (string Command, string Argument)? Parse(string? text)
@@ -50,6 +54,7 @@ public static class BotCommands
             "/jobs" => Jobs(ctx),
             "/run" => Run(ctx, arg, requestedBy),
             "/stop" => Stop(ctx, requestedBy),
+            "/bases" => WatchMonitor.FormatList(ctx.ServerName, ctx.Watch?.Invoke()),
             _ => "Неизвестная команда. /help — список команд.",
         };
     }
@@ -62,6 +67,7 @@ public static class BotCommands
          /run [задача] — запустить копирование сейчас
          /stop — остановить выполняемую задачу
          /jobs — список задач
+         /bases — базы 1С и SQL, которые не копируются
          """;
 
     private static string Status(BotContext ctx)
@@ -97,6 +103,9 @@ public static class BotCommands
 
         if (ctx.History(1, null).FirstOrDefault() is { } last)
             sb.Append("Последний: ").Append(E(ReportFormatter.OneLine(last))).AppendLine();
+
+        if (ctx.Watch?.Invoke() is { Items.Count: > 0 } watch)
+            sb.Append("⚠️ Баз без копии: ").Append(watch.Items.Count).Append(" — /bases").AppendLine();
 
         return sb.ToString().TrimEnd();
     }

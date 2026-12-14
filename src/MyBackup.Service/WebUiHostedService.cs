@@ -3,6 +3,7 @@ using MyBackup.Core.Config;
 using MyBackup.Core.Jobs;
 using MyBackup.Core.Notifications;
 using MyBackup.Core.Util;
+using MyBackup.Core.Watch;
 using MyBackup.Web;
 
 namespace MyBackup.Service;
@@ -18,6 +19,7 @@ internal sealed class WebUiHostedService(
     HistoryStore history,
     TelegramHub telegram,
     WebPasswordStore password,
+    WatchMonitor watch,
     ILoggerFactory loggerFactory) : BackgroundService
 {
     private WebApplication? _app;
@@ -37,7 +39,7 @@ internal sealed class WebUiHostedService(
             var ctx = new WebUiContext
             {
                 Store = store, Queue = queue, Schedule = schedule, History = history, Telegram = telegram,
-                Password = password, LoggerFactory = loggerFactory,
+                Password = password, LoggerFactory = loggerFactory, Watch = watch,
             };
             _app = WebUi.Build(ctx, builder => WebUi.ConfigureKestrel(builder, web));
             await _app.StartAsync(ct);

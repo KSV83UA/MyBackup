@@ -225,6 +225,11 @@ code.block {
 .notice-title { display: flex; align-items: center; gap: 8px; font-weight: 650; flex-basis: 100%; }
 .notice .link { color: inherit; text-decoration: underline; white-space: nowrap; }
 .warnings { display: flex; flex-direction: column; gap: 8px; }
+.watch-card.has-items { border-color: color-mix(in srgb, var(--warn) 45%, var(--border)); }
+.watch-card.has-items > .row > .icon { color: var(--warn); }
+.watch-card .table-wrap { box-shadow: none; }
+.watch-actions { justify-content: flex-end; flex-wrap: nowrap; }
+.watch-where { word-break: break-all; min-width: 180px; }
 
 /* ---------- кнопки ---------- */
 

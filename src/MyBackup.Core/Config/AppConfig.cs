@@ -22,6 +22,9 @@ public sealed class AppConfig
 
     public List<JobConfig> Jobs { get; set; } = [];
 
+    /// <summary>Контроль баз: базы 1С и SQL на сервере, которые не копирует ни одна задача.</summary>
+    public WatchConfig Watch { get; set; } = new();
+
     [JsonIgnore]
     public string ResolvedDataDirectory => string.IsNullOrWhiteSpace(DataDirectory)
         ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "MyBackup")
@@ -31,6 +34,7 @@ public sealed class AppConfig
     [JsonIgnore] public string LogDirectory => Path.Combine(ResolvedDataDirectory, "logs");
     [JsonIgnore] public string HistoryFile => Path.Combine(ResolvedDataDirectory, "history.jsonl");
     [JsonIgnore] public string ScheduleStateFile => Path.Combine(ResolvedDataDirectory, "schedule-state.json");
+    [JsonIgnore] public string WatchStateFile => Path.Combine(ResolvedDataDirectory, "watch-state.json");
     [JsonIgnore] public string WebPasswordFile => Path.Combine(ResolvedDataDirectory, "web-password");
     [JsonIgnore] public string WebKeysDirectory => Path.Combine(ResolvedDataDirectory, "web-keys");
     [JsonIgnore] public string ConfigBackupDirectory => Path.Combine(ResolvedDataDirectory, "config-backups");
@@ -234,6 +238,27 @@ public sealed class SyncConfig
 
     /// <summary>Маски исключений (без учёта регистра), например *.tmp.</summary>
     public List<string> Exclude { get; set; } = [];
+}
+
+/// <summary>
+/// Контроль баз. Раз в час ищет файловые базы 1С (списки баз пользователей, папки рядом с уже копируемыми базами
+/// и <see cref="Folders"/>) и базы MS SQL и PostgreSQL, которых нет ни в одной задаче, и сообщает о новых в Telegram.
+/// </summary>
+public sealed class WatchConfig
+{
+    public bool Enabled { get; set; } = true;
+
+    /// <summary>Где ещё искать файловые базы 1С (папки с 1Cv8.1CD), например D:\Базы.</summary>
+    public List<string> Folders { get; set; } = [];
+
+    /// <summary>Проверять экземпляры MS SQL на этом сервере, даже если источника «Базы MS SQL» ещё нет.</summary>
+    public bool LocalSql { get; set; } = true;
+
+    /// <summary>
+    /// Не напоминать: папка базы 1С (или папка, внутри которой все базы не нужны), «sql:сервер/база»,
+    /// «pg:сервер:порт/база».
+    /// </summary>
+    public List<string> Ignore { get; set; } = [];
 }
 
 public sealed class RetentionConfig

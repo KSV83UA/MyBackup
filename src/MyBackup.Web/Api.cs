@@ -95,6 +95,7 @@ internal static partial class Api
         api.MapGet("/telegram/chats", (WebUiContext ctx) => Results.Ok(ctx.Telegram.UnknownChats));
         api.MapPost("/password", ChangePasswordAsync);
         api.MapPost("/emergency", EmergencyAsync);
+        MapWatch(api);
     }
 
     private static IResult Error(string message, int status = StatusCodes.Status400BadRequest) =>
@@ -215,6 +216,7 @@ internal static partial class Api
             configErrors = ConfigLoader.ValidateBackup(cfg),
             serviceErrors = ConfigLoader.ValidateServices(cfg),
             recent = history.Take(8).Select(RunSummary.From),
+            watch = ctx.Watch?.Last,
         });
     }
 

@@ -9,6 +9,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using MyBackup.Core.Config;
 using MyBackup.Core.Jobs;
 using MyBackup.Core.Notifications;
+using MyBackup.Core.Watch;
 
 namespace MyBackup.Web.Tests;
 
@@ -29,7 +30,8 @@ public sealed class TestWebHost : IAsyncDisposable
 
     /// <param name="restoreMode">как MyBackup.exe restore на компьютере оператора</param>
     /// <param name="configure">поправить настройки до запуска (например, настоящее хранилище)</param>
-    public TestWebHost(bool restoreMode = false, Action<AppConfig>? configure = null)
+    /// <param name="watch">откуда контроль баз берёт базы (без него — контроля нет, как в режиме восстановления)</param>
+    public TestWebHost(bool restoreMode = false, Action<AppConfig>? configure = null, WatchProbes? watch = null)
     {
         Directory.CreateDirectory(Root);
         var config = new AppConfig
@@ -63,10 +65,12 @@ public sealed class TestWebHost : IAsyncDisposable
         PasswordStore = new WebPasswordStore(Store.Current.WebPasswordFile);
         PasswordStore.Set(Password);
 
+        var telegram = new TelegramHub(Store, NullLogger.Instance);
         var ctx = new WebUiContext
         {
             Store = Store, Queue = Queue, Schedule = new ScheduleInfo(), History = new HistoryStore(Store.Current.HistoryFile),
-            Telegram = new TelegramHub(Store, NullLogger.Instance), Password = PasswordStore, LoggerFactory = NullLoggerFactory.Instance,
+            Telegram = telegram, Password = PasswordStore, LoggerFactory = NullLoggerFactory.Instance,
+            Watch = watch is null ? null : new WatchMonitor(Store, telegram, NullLogger.Instance, new BaseWatch(watch)),
             RestoreMode = restoreMode, StorageLabel = restoreMode ? "OneDrive · MyBackup/Склад" : null,
             Disconnect = restoreMode ? () => Disconnected = true : null,
         };

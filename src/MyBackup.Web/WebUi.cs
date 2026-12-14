@@ -27,6 +27,9 @@ public sealed class WebUiContext
     public required TelegramHub Telegram { get; init; }
     public required WebPasswordStore Password { get; init; }
     public required ILoggerFactory LoggerFactory { get; init; }
+
+    /// <summary>Контроль баз; null — в режиме восстановления и в тестах без него.</summary>
+    public MyBackup.Core.Watch.WatchMonitor? Watch { get; init; }
     public DateTimeOffset StartedAt { get; init; } = DateTimeOffset.Now;
 
     /// <summary>

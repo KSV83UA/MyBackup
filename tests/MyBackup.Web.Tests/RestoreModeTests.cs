@@ -25,7 +25,7 @@ public class RestoreModeTests
         // Ни настроек, ни задач, ни копирования, ни памятки с паролем — только чтение хранилища.
         foreach (var url in new[] { "/api/status", "/api/config", "/api/history", "/api/rclone" })
             Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync(url)).StatusCode);
-        foreach (var url in new[] { "/api/jobs/test/run", "/api/current/cancel", "/api/repository/init", "/api/snapshots/rename-host", "/api/emergency", "/api/password" })
+        foreach (var url in new[] { "/api/jobs/test/run", "/api/current/cancel", "/api/repository/init", "/api/snapshots/rename-host", "/api/emergency", "/api/password", "/api/watch/check", "/api/watch/ignore", "/api/watch/add" })
             Assert.Equal(HttpStatusCode.NotFound, (await client.PostAsJsonAsync(url, new { })).StatusCode);
 
         Assert.Null((await client.GetFromJsonAsync<JsonObject>("/api/restore"))!["restore"]);

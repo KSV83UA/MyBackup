@@ -3,6 +3,7 @@ using Microsoft.Extensions.Hosting.WindowsServices;
 using MyBackup.Core.Config;
 using MyBackup.Core.Jobs;
 using MyBackup.Core.Notifications;
+using MyBackup.Core.Watch;
 using Serilog;
 using Serilog.Events;
 
@@ -79,9 +80,12 @@ internal static class ServiceHost
         builder.Services.AddSingleton<ScheduleInfo>();
         builder.Services.AddSingleton(sp => new TelegramHub(store, sp.GetRequiredService<ILoggerFactory>().CreateLogger("Telegram")));
         builder.Services.AddSingleton<INotifier>(sp => sp.GetRequiredService<TelegramHub>());
+        builder.Services.AddSingleton(sp => new WatchMonitor(store, sp.GetRequiredService<TelegramHub>(),
+            sp.GetRequiredService<ILoggerFactory>().CreateLogger("Watch")));
 
         builder.Services.AddHostedService<JobWorker>();
         builder.Services.AddHostedService<SchedulerService>();
+        builder.Services.AddHostedService<WatchService>();
         builder.Services.AddHostedService<TelegramBotService>();
         builder.Services.AddHostedService<WebUiHostedService>();
 

@@ -16,7 +16,7 @@ public sealed class PostgreSqlSource(PostgreSqlSourceConfig config) : IBackupSou
     public async Task<IReadOnlyList<BackupUnit>> PlanAsync(BackupContext ctx, IList<string> notes, CancellationToken ct)
     {
         IEnumerable<string> databases = config.Databases;
-        if (config.Databases.Contains("*")) databases = await ListDatabasesAsync(ct).ConfigureAwait(false);
+        if (config.Databases.Contains("*")) databases = await ListDatabasesAsync(config, ct).ConfigureAwait(false);
 
         var exclude = new HashSet<string>(config.ExcludeDatabases, StringComparer.OrdinalIgnoreCase);
         return databases
@@ -33,14 +33,15 @@ public sealed class PostgreSqlSource(PostgreSqlSourceConfig config) : IBackupSou
             .ToList();
     }
 
-    private async Task<List<string>> ListDatabasesAsync(CancellationToken ct)
+    /// <summary>Базы сервера через psql.exe рядом с pg_dump (без шаблонных и тех, к которым нельзя подключиться).</summary>
+    public static async Task<List<string>> ListDatabasesAsync(PostgreSqlSourceConfig config, CancellationToken ct)
     {
         var pgDump = PathHelper.Normalize(config.PgDumpPath);
         var psql = Path.Combine(Path.GetDirectoryName(pgDump) ?? "", "psql.exe");
         if (!File.Exists(psql)) throw new FileNotFoundException($"для \"*\" нужен psql.exe рядом с pg_dump: {psql}");
 
         var psi = new ProcessStartInfo(psql);
-        foreach (var a in ConnectionArgs("postgres")) psi.ArgumentList.Add(a);
+        foreach (var a in ConnectionArgs(config, "postgres")) psi.ArgumentList.Add(a);
         psi.ArgumentList.Add("-At");
         psi.ArgumentList.Add("-c");
         psi.ArgumentList.Add("SELECT datname FROM pg_database WHERE datallowconn AND NOT datistemplate ORDER BY 1");
@@ -61,7 +62,7 @@ public sealed class PostgreSqlSource(PostgreSqlSourceConfig config) : IBackupSou
         return names;
     }
 
-    private List<string> ConnectionArgs(string database) =>
+    private static List<string> ConnectionArgs(PostgreSqlSourceConfig config, string database) =>
         ["-w", "-h", config.Host, "-p", config.Port.ToString(), "-U", config.User, "-d", database];
 
     private sealed class DatabaseUnit(PostgreSqlSourceConfig config, string database) : BackupUnit

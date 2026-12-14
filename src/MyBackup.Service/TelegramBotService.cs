@@ -2,6 +2,7 @@ using MyBackup.Core.Config;
 using MyBackup.Core.Jobs;
 using MyBackup.Core.Notifications;
 using MyBackup.Core.Util;
+using MyBackup.Core.Watch;
 
 namespace MyBackup.Service;
 
@@ -16,6 +17,7 @@ internal sealed class TelegramBotService(
     JobQueue queue,
     HistoryStore history,
     ScheduleInfo schedule,
+    WatchMonitor watch,
     ILogger<TelegramBotService> logger) : BackgroundService
 {
     private static readonly TimeSpan MinDelay = TimeSpan.FromSeconds(5);
@@ -105,6 +107,7 @@ internal sealed class TelegramBotService(
             History = history.ReadLast,
             Enqueue = queue.TryEnqueue,
             Cancel = queue.CancelCurrent,
+            Watch = () => watch.Last,
         };
 
         string? reply;

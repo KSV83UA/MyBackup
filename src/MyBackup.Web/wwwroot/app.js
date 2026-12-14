@@ -843,6 +843,7 @@ function dashboardView(st) {
       ? h('div', { class: 'warnings' }, st.warnings.map(w => h('div', { class: 'notice ' + levelClass(w.level) },
         icon(w.level === 'info' ? 'info' : 'alert'), h('span', null, w.text), w.link && h('a', { href: w.link, class: 'link' }, 'Открыть'))))
       : null,
+    watchCard(st.watch),
     currentCard(st),
     h('h2', { class: 'section-title' }, 'Задачи', h('a', { href: '#/jobs', class: 'small' }, 'изменить →')),
     st.jobs.length
@@ -2320,10 +2321,175 @@ function snapshotTable(g) {
           : h('button', { class: 'btn small', type: 'button', onclick: () => showRestoreCommand(g, s) }, 'Команда')))))))));
 }
 
+/* =============== контроль баз =============== */
+
+const WATCH_KIND = { oneC: ['base1c', 'база 1С'], msSql: ['db', 'MS SQL'], postgreSql: ['db', 'PostgreSQL'] };
+
+/** После «В задачу» или «Не напоминать»: настройки на сервере изменились — обновить сводку и черновик настроек. */
+async function watchChanged() {
+  S.watch = null;
+  if (S.cfg && !isDirty()) await ensureConfig(true);
+  try { S.status = await api('GET', '/api/status'); } catch { /* обновится при следующем опросе */ }
+  rerender();
+}
+
+/** Действия меняют настройки на сервере — поверх несохранённых правок в браузере нельзя. */
+function watchBlocked() {
+  if (!isDirty()) return false;
+  toast('Сначала сохраните или отмените изменения настроек (нижняя панель)', 'warn', 6000);
+  return true;
+}
+
+function watchAdd(item) {
+  if (watchBlocked()) return;
+  const jobs = (S.status?.jobs || []).filter(j => j.kind === 'backup' && j.enabled);
+  if (!jobs.length) { toast('Нет включённых задач копирования — сначала создайте задачу', 'warn', 6000); return; }
+  const pick = { v: jobs[0].name };
+  const select = inSelect(jobs.map(j => [j.name, j.name]), pick.v, v => { pick.v = v; }, '');
+  const what = item.kind === 'oneC'
+    ? 'Добавится источник «Файловая база 1С» (копия через снимок VSS, база не останавливается).'
+    : item.kind === 'msSql'
+      ? 'База добавится в источник «Базы MS SQL» этого сервера в задаче, а если его там нет — новым источником.'
+      : 'База добавится в источник PostgreSQL этого сервера в задаче.';
+  const ok = h('button', {
+    class: 'btn primary', type: 'button', onclick: async () => {
+      ok.disabled = true;
+      try {
+        const r = await api('POST', '/api/watch/add', { key: item.key, job: pick.v });
+        m.close();
+        toast(r.message + '. Настройки сохранены.', 'ok', 6000);
+        await watchChanged();
+      } catch (e) {
+        ok.disabled = false;
+        toast(e.message, 'err', 7000);
+      }
+    },
+  }, icon('plus'), 'Добавить');
+  const m = modal({
+    title: `Копировать «${item.name}»`,
+    body: h('div', { class: 'stack' }, field('В задачу', select), h('div', { class: 'hint' }, what)),
+    actions: [{ label: 'Отмена', onClick: c => c() }, ok],
+  });
+}
+
+async function watchIgnore(item) {
+  if (watchBlocked()) return;
+  const where = item.kind === 'oneC' ? item.where : `${item.name} на ${item.where}`;
+  if (!await confirmDialog(`Не напоминать о базе ${where}? Вернуть напоминания можно в «Настройки → Контроль баз».`, 'Не напоминать')) return;
+  try {
+    await api('POST', '/api/watch/ignore', { key: item.key });
+    toast('Больше не напоминаем об этой базе', 'ok');
+    await watchChanged();
+  } catch (e) {
+    toast(e.message, 'err', 7000);
+  }
+}
+
+function watchTable(items) {
+  return h('div', { class: 'table-wrap' }, h('table', { class: 'table' },
+    h('thead', null, h('tr', null, h('th', null, 'База'), h('th', null, 'Где'), h('th', { class: 'num' }, 'Размер'), h('th', null, 'Найдена'), h('th'))),
+    h('tbody', null, items.map(i => {
+      const [ic, kind] = WATCH_KIND[i.kind] || ['db', ''];
+      return h('tr', null,
+        h('td', null, h('div', { class: 'row tight' }, icon(ic, 'sm'), h('b', null, i.name)), h('div', { class: 'faint small' }, kind)),
+        h('td', { class: 'watch-where' }, h('span', { class: 'mono small' }, i.where),
+          i.users?.length ? h('div', { class: 'muted small' }, 'в списке у: ' + i.users.join(', ')) : null,
+          i.note ? h('div', null, h('span', { class: 'badge warn' }, i.note)) : null),
+        h('td', { class: 'num' }, i.sizeBytes != null ? fmtSize(i.sizeBytes) : '—'),
+        h('td', { class: 'small muted nowrap' }, fmtDateTime(i.firstSeen)),
+        h('td', null, h('div', { class: 'row wrap watch-actions' },
+          h('button', { class: 'btn small primary', type: 'button', onclick: () => watchAdd(i) }, icon('plus', 'sm'), 'В задачу'),
+          h('button', { class: 'btn small ghost', type: 'button', onclick: () => watchIgnore(i) }, 'Не напоминать'))));
+    }))));
+}
+
+function watchCheckButton(onDone, label = 'Проверить сейчас', cls = 'btn small') {
+  const btn = h('button', {
+    class: cls, type: 'button', onclick: async () => {
+      if (isDirty() && S.page?.fn === pageSettings) { toast('Сначала сохраните изменения — проверка идёт по сохранённым настройкам', 'warn', 6000); return; }
+      btn.disabled = true;
+      fill(btn, spinner(), 'Проверка…');
+      try {
+        const r = await api('POST', '/api/watch/check');
+        S.watch = { enabled: r.enabled, last: r.result, preview: !r.enabled };
+        if (S.status && r.enabled) S.status.watch = r.result;
+        onDone?.(r);
+      } catch (e) {
+        toast(e.message, 'err', 7000);
+      }
+      btn.disabled = false;
+      fill(btn, icon('refresh', 'sm'), label);
+    },
+  }, icon('refresh', 'sm'), label);
+  return btn;
+}
+
+/** Сводка: базы без копии (если есть) и ошибки проверки. */
+function watchCard(w) {
+  if (!w || (!w.items.length && !w.errors.length)) return null;
+  return h('div', { class: 'card pad stack watch-card' + (w.items.length ? ' has-items' : '') },
+    h('div', { class: 'row wrap' },
+      icon(w.items.length ? 'alert' : 'info'),
+      h('b', { class: 'grow' }, w.items.length ? `Базы без копии: ${w.items.length}` : 'Контроль баз'),
+      h('span', { class: 'muted small' }, 'проверено ' + fmtDateTime(w.checkedAt)),
+      watchCheckButton(() => rerender())),
+    w.items.length
+      ? [h('div', { class: 'hint' }, 'Эти базы 1С и SQL есть на сервере, но их не копирует ни одна задача. Добавьте их в задачу или отметьте «Не напоминать».'),
+        watchTable(w.items)]
+      : null,
+    w.errors.length ? h('div', { class: 'notice warn small' }, icon('alert', 'sm'), h('span', null, 'Не удалось проверить: ' + w.errors.join('; '))) : null,
+    h('a', { href: '#/settings/watch', class: 'link small' }, 'Где искать и кого не напоминать →'));
+}
+
+function watchResultView(state) {
+  const r = state?.last;
+  if (!r) return h('div', { class: 'muted small' }, state?.enabled === false ? 'Контроль выключен. «Проверить сейчас» покажет базы без сообщений в Telegram.' : 'Проверки ещё не было — первая проходит через несколько минут после запуска службы.');
+  return h('div', { class: 'stack tight' },
+    h('div', { class: 'muted small' }, `Проверено ${fmtDateTime(r.checkedAt)}${state.enabled ? '' : ' (контроль выключен — сообщений в Telegram не было)'}`),
+    r.items.length ? watchTable(r.items) : h('div', { class: 'notice ok small' }, icon('check', 'sm'), h('span', null, 'Все найденные базы копируются')),
+    r.errors.length ? h('div', { class: 'notice warn small' }, icon('alert', 'sm'), h('span', null, 'Не удалось проверить: ' + r.errors.join('; '))) : null,
+    r.checked.length ? h('div', { class: 'hint' }, 'Проверено: ' + r.checked.join(' · ')) : null);
+}
+
+function settingsWatch(c) {
+  const w = c.watch;
+  const result = h('div', null, h('div', { class: 'row muted small' }, spinner(), 'Загрузка…'));
+  const showResult = () => fill(result, watchResultView(S.watch));
+  if (S.watch) showResult();
+  // Проверка при выключенном контроле не запоминается службой — её результат не перезатираем.
+  if (!S.watch?.preview) api('GET', '/api/watch').then(r => { S.watch = r; showResult(); }).catch(e => fill(result, errorBox(e.message)));
+
+  const addFolder = h('button', {
+    class: 'btn small', type: 'button', onclick: async () => {
+      const p = await openTreePicker({ mode: 'folder', title: 'Где искать базы 1С' });
+      if (!p) return;
+      if (!w.folders.some(f => normPath(f) === normPath(p))) w.folders = [...w.folders, p];
+      markDirty();
+      rerender();
+    },
+  }, icon('folder', 'sm'), 'Выбрать папку');
+
+  return h('div', { class: 'stack' },
+    panel('Контроль баз', 'чтобы новая база не осталась без копии',
+      inSwitch(w, 'enabled', 'Сообщать о базах, которые не копируются',
+        'Раз в час ищет базы 1С и SQL, которых нет ни в одной задаче. О каждой новой — одно сообщение в Telegram; список — на сводке'),
+      field('Где ещё искать базы 1С', h('div', { class: 'stack tight' },
+        inLines(w, 'folders', { rows: 3, placeholder: 'D:\\Базы — по одной папке в строке' }), h('div', null, addFolder)),
+        'Всегда проверяются списки баз пользователей (ibases.v8i) и папки, где уже лежат копируемые базы. Здесь — другие места, где могут появиться базы; поиск на 4 уровня вглубь'),
+      inSwitch(w, 'localSql', 'Проверять MS SQL на этом сервере',
+        'Экземпляры SQL Server находятся сами, даже если источника «Базы MS SQL» ещё нет. Серверы из задач (MS SQL и PostgreSQL) проверяются всегда')),
+    panel('Последняя проверка', null,
+      h('div', { class: 'row wrap' }, watchCheckButton(() => showResult(), 'Проверить сейчас', 'btn'), h('span', { class: 'hint' }, 'Используются сохранённые настройки')),
+      result),
+    panel('Не напоминать', 'добавляются кнопкой «Не напоминать»',
+      inLines(w, 'ignore', { rows: 4, placeholder: 'D:\\1С\\Демо — папка базы или папка, все базы в которой не нужны\nsql:./ReportServer — база MS SQL\npg:localhost:5432/test — база PostgreSQL' }),
+      h('span', { class: 'hint' }, 'Удалите строку и сохраните — напоминания об этой базе вернутся.')));
+}
+
 /* =============== настройки =============== */
 
 const SETTINGS_TABS = [['storage', 'Хранилище'], ['places', 'Места для копий'], ['network', 'Скорость и повторы'], ['telegram', 'Telegram'],
-  ['access', 'Доступ'], ['emergency', 'На случай аварии']];
+  ['watch', 'Контроль баз'], ['access', 'Доступ'], ['emergency', 'На случай аварии']];
 
 async function pageSettings(main, tab) {
   await ensureConfig();
@@ -2334,6 +2500,7 @@ async function pageSettings(main, tab) {
     places: () => settingsPlaces(c),
     network: () => settingsNetwork(c),
     telegram: () => settingsTelegram(c),
+    watch: () => settingsWatch(c),
     access: () => settingsAccess(c),
     emergency: () => settingsEmergency(),
   }[tab]();
@@ -2755,7 +2922,7 @@ function settingsTelegram(c) {
       chatsBox, unknownBox, h('div', null, h('button', { class: 'btn small ghost', type: 'button', onclick: loadUnknown }, icon('refresh'), 'Обновить'))),
     panel('Сообщения', null,
       inSwitch(t, 'notifyOnStart', 'Сообщать о начале копирования', 'Отчёт о завершении приходит всегда'),
-      inSwitch(t, 'enableCommands', 'Принимать команды', '/status — что выполняется, /last — последний отчёт, /run — запустить, /stop — остановить, /jobs — список задач')));
+      inSwitch(t, 'enableCommands', 'Принимать команды', '/status — что выполняется, /last — последний отчёт, /run — запустить, /stop — остановить, /jobs — список задач, /bases — базы без копии'))); 
 }
 
 function settingsAccess(c) {
