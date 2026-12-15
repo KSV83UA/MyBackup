@@ -2524,30 +2524,55 @@ function settingsStorage(c) {
 
   api('GET', '/api/rclone').then(info => {
     const using = /^rclone:([^:]+):/i.exec(r.repository || '')?.[1];
+    const keyLink = text => h('a', { href: info.ownKeyHelp, target: '_blank', rel: 'noopener' }, text);
+    const command = cmd => `${exe} ${cmd.replace(/^MyBackup\.exe /, '')}`;
     fill(cloudBox,
       !info.found ? h('div', { class: 'notice warn small' }, icon('alert', 'sm'), h('span', null, `Не найден rclone: ${info.path} — положите rclone.exe рядом с MyBackup.exe`)) : null,
       info.remotes.length
         ? h('div', { class: 'stack tight' }, h('span', { class: 'field-label' }, 'Подключённые облака'),
           info.remotes.map(rm => {
             const title = info.clouds.find(x => x.key === rm.type || (x.key === 'gdrive' && rm.type === 'drive'))?.title || rm.type;
-            return h('div', { class: 'row wrap' }, icon('server', 'sm'), h('b', null, rm.name), h('span', { class: 'muted' }, title),
-              using?.toLowerCase() === rm.name.toLowerCase()
-                ? h('span', { class: 'badge ok' }, icon('check', 'sm'), 'используется')
-                : h('button', {
-                  class: 'btn small', type: 'button', onclick: () => {
-                    // Своя папка для каждого сервера: MyBackup/название сервера.
-                    const address = `rclone:${rm.name}:MyBackup/${(c.serverName || '').trim()}`;
-                    r.repository = address;
-                    repoInput.value = address;
-                    markDirty();
-                    toast(`Адрес хранилища: ${address}. Сохраните настройки, затем «Проверить хранилище».`);
-                  },
-                }, 'Использовать'));
+            const used = using?.toLowerCase() === rm.name.toLowerCase();
+            return h('div', { class: 'stack tight' },
+              h('div', { class: 'row wrap' }, icon('server', 'sm'), h('b', null, rm.name), h('span', { class: 'muted' }, title),
+                !rm.signedIn ? h('span', { class: 'badge warn' }, icon('alert', 'sm'), 'вход не завершён')
+                  : rm.type === 'drive'
+                    ? (rm.sharedGoogleKey ? h('span', { class: 'badge warn' }, icon('alert', 'sm'), 'общий ключ rclone') : h('span', { class: 'badge' }, 'свой ключ'))
+                    : null,
+                used
+                  ? h('span', { class: 'badge ok' }, icon('check', 'sm'), 'используется')
+                  : rm.signedIn ? h('button', {
+                    class: 'btn small', type: 'button', onclick: () => {
+                      // Своя папка для каждого сервера: MyBackup/название сервера.
+                      const address = `rclone:${rm.name}:MyBackup/${(c.serverName || '').trim()}`;
+                      r.repository = address;
+                      repoInput.value = address;
+                      markDirty();
+                      toast(`Адрес хранилища: ${address}. Сохраните настройки, затем «Проверить хранилище».`);
+                    },
+                  }, 'Использовать') : null),
+              !rm.signedIn
+                ? h('div', { class: 'notice warn small' }, icon('alert', 'sm'), h('div', { class: 'stack tight notice-body' },
+                  h('span', null, 'Подключение не закончено — вход в аккаунт не выполнен (например, настройку прервали). Копировать сюда нельзя. ',
+                    'Выполните на сервере в PowerShell от имени администратора и обновите страницу:',
+                    rm.type === 'drive' ? h('span', null, ' команда спросит ID и секрет клиента Google (', keyLink('как создать свой ключ'), ').') : null),
+                  h('code', { class: 'block' }, command(rm.command))))
+                : rm.type === 'drive' && rm.sharedGoogleKey
+                  ? h('div', { class: 'notice warn small' }, icon('alert', 'sm'), h('div', { class: 'stack tight notice-body' },
+                    h('span', null, 'Подключён общим ключом rclone — он выводится из эксплуатации, копирование может остановиться. ',
+                      'Подключите своим ключом (', keyLink('инструкция'), '). Файлы, созданные со старым ключом, с новым не видны — хранилище придётся создать заново.'),
+                    h('code', { class: 'block' }, command(`${rm.command} --client-id <ID клиента>`))))
+                  : null);
           }))
         : h('div', { class: 'muted small' }, 'Облака ещё не подключены.'),
-      h('div', { class: 'hint' }, 'Подключить облако: на сервере в PowerShell от имени администратора выполните команду — откроется браузер, войдите в аккаунт и разрешите доступ. Потом обновите эту страницу. Повторный запуск для OneDrive — заново выбрать хранилище.'),
-      info.clouds.map(cl => h('div', null, h('span', { class: 'field-label' }, cl.title), h('code', { class: 'block' }, `${exe} cloud ${cl.key}`))),
-      h('div', { class: 'hint' }, 'Google Диск: rclone видит только файлы, которые создал сам. OneDrive: доступ ко всем файлам аккаунта — для копий лучше отдельный аккаунт. ',
+      h('div', { class: 'hint' }, 'Подключить облако: на сервере в PowerShell от имени администратора выполните команду, затем обновите эту страницу.'),
+      info.clouds.map(cl => h('div', { class: 'stack tight' }, h('span', { class: 'field-label' }, cl.title),
+        cl.key === 'gdrive'
+          ? h('span', { class: 'hint' }, 'Сначала создайте свой ключ Google — ID и секрет клиента (', keyLink('инструкция, 10–15 минут'),
+            '). Команда спросит их, затем откроется браузер для входа в аккаунт.')
+          : h('span', { class: 'hint' }, 'Откроется браузер — войдите в аккаунт. Повторный запуск — заново выбрать хранилище OneDrive.'),
+        h('code', { class: 'block' }, `${exe} cloud ${cl.key}`))),
+      h('div', { class: 'hint' }, 'Google Диск: MyBackup видит только файлы, которые создал сам с этим ключом. OneDrive: доступ ко всем файлам аккаунта — для копий лучше отдельный аккаунт. ',
         'Копии зашифрованы до отправки, но удалить их с сервера можно: защиту от шифровальщика даёт только корзина облака (около 30 дней).'));
   }).catch(e => { if (e.status !== 401) fill(cloudBox, errorBox(e.message)); });
   const check = h('button', {

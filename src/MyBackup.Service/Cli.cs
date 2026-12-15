@@ -417,9 +417,11 @@ internal static class Cli
                 if (Rclone.IsRcloneRepository(restic.Settings.Repository))
                 {
                     var remote = Rclone.RemoteName(restic.Settings.Repository);
-                    var connected = Rclone.ListRemotes(config.RcloneConfigFile).Any(r => r.Name.Equals(remote, StringComparison.OrdinalIgnoreCase));
+                    var problem = remote is null ? null : Rclone.RemoteProblem(config.RcloneConfigFile, remote);
+                    var shared = remote is not null && Rclone.RemoteState(config.RcloneConfigFile, remote) is { SharedGoogleKey: true, SignedIn: true };
                     Console.WriteLine(File.Exists(restic.Settings.RcloneExecutable) ? $"  ✓ rclone: {restic.Settings.RcloneExecutable}" : $"  ✗ не найден rclone: {restic.Settings.RcloneExecutable}");
-                    Console.WriteLine(connected ? $"  ✓ облако «{remote}» подключено" : $"  ✗ облако «{remote}» не подключено — выполните MyBackup.exe cloud gdrive (или onedrive)");
+                    Console.WriteLine(problem is null ? $"  ✓ облако «{remote}» подключено" : $"  ✗ {problem}");
+                    if (shared) Console.WriteLine($"  ! общий ключ rclone выводится из эксплуатации — подключите Google Диск своим ключом: {Rclone.OwnGoogleKeyHelp}");
                 }
                 var (exists, error) = await restic.RepositoryExistsAsync(CancellationToken.None);
                 Console.WriteLine(exists switch

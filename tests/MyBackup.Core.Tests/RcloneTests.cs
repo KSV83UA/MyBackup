@@ -64,6 +64,59 @@ public class RcloneTests
     }
 
     [Fact]
+    public void RemoteStateShowsSignInAndGoogleKey()
+    {
+        var file = Path.Combine(Path.GetTempPath(), "mybackup-rclone-" + Guid.NewGuid().ToString("N") + ".conf");
+        File.WriteAllText(file, """
+            [gdrive]
+            type = drive
+            scope = drive.file
+
+            [gshared]
+            type = drive
+            token = {"access_token":"secret"}
+
+            [gown]
+            type = drive
+            client_id = 1-x.apps.googleusercontent.com
+            client_secret = s
+            token = {"access_token":"secret"}
+
+            [nas]
+            type = sftp
+            host = nas
+            """);
+        try
+        {
+            // Прерванная настройка: [gdrive] есть, входа нет.
+            Assert.Equal(new RcloneRemoteState("gdrive", "drive", false, true, "MyBackup.exe cloud gdrive"), Rclone.RemoteState(file, "GDRIVE"));
+            Assert.Equal("Вход в облако «gdrive» не завершён — на сервере от имени администратора выполните MyBackup.exe cloud gdrive",
+                Rclone.RemoteProblem(file, "gdrive"));
+            Assert.Equal(new RcloneRemoteState("gshared", "drive", true, true, "MyBackup.exe cloud gdrive gshared"), Rclone.RemoteState(file, "gshared"));
+            Assert.Null(Rclone.RemoteProblem(file, "gshared"));
+            Assert.Equal(new RcloneRemoteState("gown", "drive", true, false, "MyBackup.exe cloud gdrive gown"), Rclone.RemoteState(file, "gown"));
+            // Не Google и не OneDrive: токена может и не быть — это не «вход не завершён».
+            Assert.Null(Rclone.RemoteProblem(file, "nas"));
+            Assert.Equal("MyBackup.exe rclone config reconnect nas:", Rclone.RemoteState(file, "nas")!.Command);
+            Assert.Null(Rclone.RemoteState(file, "onedrive"));
+            Assert.StartsWith("Облако «onedrive» не подключено", Rclone.RemoteProblem(file, "onedrive"));
+        }
+        finally
+        {
+            File.Delete(file);
+        }
+    }
+
+    [Fact]
+    public void RcloneNoticesAreNotErrors()
+    {
+        Assert.True(Rclone.IsNotice("rclone: 2026/12/15 08:53:41 NOTICE: gdrive: This remote uses rclone's shared Google Drive client_id"));
+        Assert.True(Rclone.IsNotice(@"2026/12/15 08:53:41 NOTICE: Config file ""C:\\ProgramData\\MyBackup\\rclone.conf"" not found - using defaults"));
+        Assert.False(Rclone.IsNotice("rclone: 2026/12/15 08:53:41 CRITICAL: Failed to create file system for \"gdrive:MyBackup\""));
+        Assert.False(Rclone.IsNotice("Fatal: unable to open repository at rclone:gdrive:MyBackup"));
+    }
+
+    [Fact]
     public void ValidationRejectsInlineRemotesAndRcloneVariables()
     {
         var c = new AppConfig
@@ -149,5 +202,26 @@ public sealed class RcloneIntegrationTests : IDisposable
         }, NullLogger.Instance);
         var e = await Assert.ThrowsAsync<FileNotFoundException>(() => runner.InitAsync(CancellationToken.None));
         Assert.Contains("rclone", e.Message);
+    }
+
+    [Fact]
+    public async Task UnfinishedGoogleSignInErrorHasNoRcloneNotices()
+    {
+        // Настройку прервали ответом «n»: в rclone.conf есть [gdrive] без токена. Ошибка restic — без NOTICE rclone
+        // про общий ключ и т. п.; до сети дело не доходит.
+        Directory.CreateDirectory(_root);
+        var conf = Path.Combine(_root, "rclone.conf");
+        await File.WriteAllTextAsync(conf, "[gdrive]\ntype = drive\nscope = drive.file\n");
+        var runner = new ResticRunner(new ResticSettings
+        {
+            ExecutablePath = TestPaths.Restic, Repository = "rclone:gdrive:MyBackup/srv", Password = "p", Host = "h",
+            TempDirectory = _root, RcloneExecutable = TestPaths.Rclone, RcloneConfigFile = conf,
+        }, NullLogger.Instance);
+
+        var (exists, error) = await runner.RepositoryExistsAsync(CancellationToken.None);
+
+        Assert.Null(exists);
+        Assert.Contains("empty token", error);
+        Assert.DoesNotContain("NOTICE", error);
     }
 }

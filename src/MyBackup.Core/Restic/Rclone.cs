@@ -7,6 +7,12 @@ namespace MyBackup.Core.Restic;
 /// <summary>Облако, подключённое в rclone.conf.</summary>
 public sealed record RcloneRemote(string Name, string Type);
 
+/// <summary>
+/// Облако из rclone.conf для показа человеку: завершён ли вход, подключён ли Google Диск общим ключом rclone
+/// и какой командой подключить заново.
+/// </summary>
+public sealed record RcloneRemoteState(string Name, string Type, bool SignedIn, bool SharedGoogleKey, string Command);
+
 /// <summary>Хранилище restic в облаке: папка (MyBackup/сервер) и как её показать человеку.</summary>
 public sealed record CloudRepository(string Folder, string Label);
 
@@ -49,6 +55,50 @@ public static partial class Rclone
     }
 
     public static bool IsValidRemoteName(string name) => RemoteNamePattern().IsMatch(name);
+
+    /// <summary>
+    /// Состояние облака из rclone.conf: завершён ли вход (есть токен — для Google Диска и OneDrive) и подключён ли
+    /// Google Диск общим ключом rclone. Сами токены и ключи наружу не отдаются. Облака нет — null.
+    /// </summary>
+    public static RcloneRemoteState? RemoteState(string configFile, string remote)
+    {
+        var r = ListRemotes(configFile).FirstOrDefault(x => x.Name.Equals(remote, StringComparison.OrdinalIgnoreCase));
+        if (r is null) return null;
+        // rclone записывает [имя] в rclone.conf с первого шага настройки — прерванная настройка оставляет облако без входа.
+        var needsToken = Clouds.Any(c => c.RcloneType == r.Type);
+        var signedIn = !needsToken || !string.IsNullOrEmpty(RemoteOption(configFile, r.Name, "token"));
+        var sharedKey = r.Type == "drive" && string.IsNullOrEmpty(RemoteOption(configFile, r.Name, "client_id"));
+        return new RcloneRemoteState(r.Name, r.Type, signedIn, sharedKey, ConnectCommand(r.Name, r.Type));
+    }
+
+    /// <summary>Команда подключения облака: MyBackup.exe cloud gdrive [имя].</summary>
+    public static string ConnectCommand(string remote, string? type)
+    {
+        var cloud = Clouds.FirstOrDefault(c => c.RcloneType == type);
+        if (cloud is null) return $"MyBackup.exe rclone config reconnect {remote}:";
+        return remote.Equals(cloud.DefaultName, StringComparison.OrdinalIgnoreCase)
+            ? $"MyBackup.exe cloud {cloud.Key}"
+            : $"MyBackup.exe cloud {cloud.Key} {remote}";
+    }
+
+    /// <summary>Почему restic не откроет хранилище в этом облаке — по rclone.conf, без обращения к облаку; null — препятствий не видно.</summary>
+    public static string? RemoteProblem(string configFile, string remote)
+    {
+        var state = RemoteState(configFile, remote);
+        if (state is null)
+            return $"Облако «{remote}» не подключено — на сервере от имени администратора выполните MyBackup.exe cloud gdrive (или cloud onedrive)";
+        return state.SignedIn
+            ? null
+            : $"Вход в облако «{remote}» не завершён — на сервере от имени администратора выполните {state.Command}";
+    }
+
+    /// <summary>
+    /// Строка-уведомление rclone в выводе restic («rclone: … NOTICE: …»): про общий ключ Google, отсутствующий
+    /// rclone.conf и т. п. — не причина ошибки, в сообщение об ошибке не попадает.
+    /// </summary>
+    public static bool IsNotice(string line) =>
+        (line.Contains(" NOTICE: ", StringComparison.Ordinal) && line.TrimStart().StartsWith("rclone:", StringComparison.Ordinal))
+        || IsNoConfigNotice(line);
 
     /// <summary>Инструкция «Свой ключ Google» в README.</summary>
     public const string OwnGoogleKeyHelp = "https://github.com/KSV83UA/MyBackup#свой-ключ-google";

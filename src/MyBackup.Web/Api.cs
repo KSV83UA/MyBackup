@@ -240,9 +240,11 @@ internal static partial class Api
             var rclone = ResticSettings.ResolveExecutable(cfg.Restic.RcloneExecutable);
             if (!File.Exists(rclone))
                 w.Add(new Warning("error", $"Хранилище в облаке, но не найден rclone: {rclone}"));
-            else if (!Rclone.ListRemotes(cfg.RcloneConfigFile).Any(r => r.Name.Equals(remote, StringComparison.OrdinalIgnoreCase)))
-                w.Add(new Warning("error",
-                    $"Облако «{remote}» не подключено — на сервере от имени администратора выполните MyBackup.exe cloud gdrive (или cloud onedrive)",
+            else if (Rclone.RemoteProblem(cfg.RcloneConfigFile, remote) is { } problem)
+                w.Add(new Warning("error", problem, "#/settings/storage"));
+            else if (Rclone.RemoteState(cfg.RcloneConfigFile, remote) is { SharedGoogleKey: true })
+                w.Add(new Warning("warn",
+                    $"Google Диск «{remote}» подключён общим ключом rclone — он выводится из эксплуатации, копирование может остановиться. Подключите своим ключом",
                     "#/settings/storage"));
         }
 
@@ -498,7 +500,8 @@ internal static partial class Api
         {
             found = File.Exists(exe),
             path = exe,
-            remotes = Rclone.ListRemotes(cfg.RcloneConfigFile),
+            remotes = Rclone.ListRemotes(cfg.RcloneConfigFile).Select(r => Rclone.RemoteState(cfg.RcloneConfigFile, r.Name)),
+            ownKeyHelp = Rclone.OwnGoogleKeyHelp,
             clouds = Rclone.Clouds.Select(c => new { c.Key, c.Title, c.DefaultName }),
         });
     }
@@ -583,6 +586,12 @@ internal static partial class Api
         }
     }
 
+    /// <summary>Облако хранилища не подключено или вход не завершён: restic ответил бы длинным текстом rclone — говорим, что сделать.</summary>
+    private static string? CloudProblem(WebUiContext ctx, ResticRunner restic) =>
+        Rclone.IsRcloneRepository(restic.Settings.Repository) && Rclone.RemoteName(restic.Settings.Repository) is { } remote
+            ? Rclone.RemoteProblem(ctx.Store.Current.RcloneConfigFile, remote)
+            : null;
+
     private static async Task<IResult> CheckRepositoryAsync(WebUiContext ctx, HttpContext http)
     {
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(http.RequestAborted);
@@ -590,6 +599,7 @@ internal static partial class Api
         try
         {
             var restic = CreateRestic(ctx);
+            if (CloudProblem(ctx, restic) is { } problem) return Results.Ok(new { version = (string?)null, exists = (bool?)null, error = problem });
             var version = await restic.RunAsync(["version"], cts.Token, quiet: true);
             var (exists, error) = await restic.RepositoryExistsAsync(cts.Token);
             return Results.Ok(new { version = version.Stdout.Trim(), exists, error });
@@ -649,6 +659,7 @@ internal static partial class Api
         try
         {
             var restic = CreateRestic(ctx);
+            if (CloudProblem(ctx, restic) is { } problem) return Error(problem);
             var (exists, error) = await restic.RepositoryExistsAsync(cts.Token);
             if (exists == true) return Error("Хранилище уже создано");
             if (exists is null) return Error("Хранилище недоступно: " + error);

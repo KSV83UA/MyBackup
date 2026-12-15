@@ -163,7 +163,7 @@ public sealed class ResticRunner(ResticSettings settings, ILogger logger)
         if (outcome is not ResticOutcome.Success)
         {
             List<string> tail;
-            lock (sync) tail = stderr.TakeLast(5).ToList();
+            lock (sync) tail = stderr.Where(l => !Rclone.IsNotice(l)).TakeLast(5).ToList();
             error = exitError ?? (tail.Count > 0 ? string.Join(" | ", tail) : null) ?? ResticJson.DescribeExitCode(exitCode);
             if (exitCode is 10 or 11 or 12) error = $"{ResticJson.DescribeExitCode(exitCode)} ({error})";
         }
@@ -419,7 +419,8 @@ public sealed class ResticRunner(ResticSettings settings, ILogger logger)
         string? error = null;
         if (exitCode != 0)
         {
-            error = exitError ?? (stderr.Count > 0 ? string.Join(" | ", stderr.TakeLast(5)) : null)
+            var tail = stderr.Where(l => !Rclone.IsNotice(l)).TakeLast(5).ToList();
+            error = exitError ?? (tail.Count > 0 ? string.Join(" | ", tail) : null)
                 ?? ResticJson.DescribeExitCode(exitCode);
             if (!quiet) logger.LogWarning("restic {Command}: {Error}", args.FirstOrDefault(), error);
         }
