@@ -129,9 +129,8 @@ internal static class RestoreMode
 
             if (!string.IsNullOrWhiteSpace(clientId))
             {
-                Console.Write("Секрет клиента (client secret): ");
-                var secret = Cli.ReadHidden();
-                if (secret.Length == 0) return null;
+                var secret = Cli.ReadGoogleClientSecret();
+                if (secret is null) return null;
                 extra.AddRange([$"client_id={clientId.Trim()}", $"client_secret={secret}"]);
             }
         }

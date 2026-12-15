@@ -197,9 +197,8 @@ internal static class Cli
                 if (!Confirm("Сменить ключ?")) return 1;
             }
 
-            Console.Write("Секрет клиента Google (client secret): ");
-            var secret = ReadHidden();
-            if (secret.Length == 0) return Print("Секрет не введён.", 2);
+            var secret = ReadGoogleClientSecret();
+            if (secret is null) return Print("Секрет не введён.", 2);
             extra.AddRange([$"client_id={clientId}", $"client_secret={secret}"]);
         }
 
@@ -331,6 +330,22 @@ internal static class Cli
         Console.WriteLine("Пароль сохранён. Открытые сеансы веб-интерфейса завершены.");
         Console.WriteLine($"Веб-интерфейс: {string.Join(", ", config.Web.Urls)}");
         return 0;
+    }
+
+    /// <summary>
+    /// Секрет клиента Google — виден при вводе, чтобы было видно, что вставилось (у приложения «для ПК» Google
+    /// и сам не считает его тайной). ID клиента вместо секрета не принимаем. Пусто — null.
+    /// </summary>
+    internal static string? ReadGoogleClientSecret()
+    {
+        while (true)
+        {
+            Console.Write("Секрет клиента Google (client secret): ");
+            var secret = Console.ReadLine()?.Trim();
+            if (string.IsNullOrEmpty(secret)) return null;
+            if (!Rclone.LooksLikeGoogleClientId(secret)) return secret;
+            Console.WriteLine("Это ID клиента, а нужен секрет — Client secret (обычно начинается с GOCSPX-).");
+        }
     }
 
     internal static string ReadHidden()
