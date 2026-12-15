@@ -165,18 +165,45 @@ internal static class Cli
         if (!File.Exists(rclone)) return Print($"Не найден rclone: {rclone} — положите rclone.exe рядом с MyBackup.exe", 1);
         Directory.CreateDirectory(config.ResolvedDataDirectory);
 
+        var exists = Rclone.ListRemotes(config.RcloneConfigFile).Any(r => r.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+        // Без токена облако не подключено: rclone записывает [имя] в rclone.conf с первого шага, даже если настройку прервали.
+        var connected = exists && !string.IsNullOrEmpty(Rclone.RemoteOption(config.RcloneConfigFile, name, "token"));
+        if (clientId is not null && cloud.Key != "gdrive") return Print("--client-id нужен только для Google Диска.", 2);
+        if (cloud.Key == "gdrive" && clientId is null && !connected)
+        {
+            // Общий ключ rclone выводится из эксплуатации, а файлы на Диске (drive.file) привязаны к ключу:
+            // сменить его потом без нового хранилища нельзя. Поэтому свой ключ спрашиваем сразу.
+            Console.WriteLine("Google Диск лучше подключать своим ключом доступа (ID и секрет клиента Google):");
+            Console.WriteLine("общий ключ rclone выводится из эксплуатации, а сменить ключ потом без нового хранилища нельзя.");
+            Console.WriteLine($"Как создать свой ключ (10–15 минут, бесплатно): {Rclone.OwnGoogleKeyHelp}");
+            Console.WriteLine();
+            Console.Write("ID клиента Google (Enter — общий ключ rclone): ");
+            clientId = Console.ReadLine()?.Trim();
+            if (clientId is null) return 2;
+            if (clientId.Length == 0) clientId = null;
+        }
+
         var extra = new List<string>();
         if (clientId is not null)
         {
-            if (cloud.Key != "gdrive") return Print("--client-id нужен только для Google Диска.", 2);
+            if (!Rclone.LooksLikeGoogleClientId(clientId))
+                return Print("Это не ID клиента Google: он заканчивается на .apps.googleusercontent.com (секрет вводится отдельно).", 2);
+            var current = connected ? Rclone.RemoteOption(config.RcloneConfigFile, name, "client_id") : null;
+            if (connected && !string.Equals(current, clientId, StringComparison.Ordinal))
+            {
+                Console.WriteLine($"Google Диск «{name}» подключён {(string.IsNullOrEmpty(current) ? "общим ключом rclone" : "другим ключом")}.");
+                Console.WriteLine("С новым ключом rclone не увидит файлы, созданные со старым: хранилище нужно будет создать заново");
+                Console.WriteLine("(или подключить новый ключ под другим именем: MyBackup.exe cloud gdrive gdrive2 --client-id …).");
+                if (!Confirm("Сменить ключ?")) return 1;
+            }
+
             Console.Write("Секрет клиента Google (client secret): ");
             var secret = ReadHidden();
             if (secret.Length == 0) return Print("Секрет не введён.", 2);
             extra.AddRange([$"client_id={clientId}", $"client_secret={secret}"]);
         }
 
-        var exists = Rclone.ListRemotes(config.RcloneConfigFile).Any(r => r.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
-        var reselect = exists && cloud.Key == "onedrive" && !relogin;
+        var reselect = connected && cloud.Key == "onedrive" && !relogin;
         Console.WriteLine(reselect
             ? $"{cloud.Title} «{name}» уже подключён — выбираем хранилище заново (без входа)."
             : $"{cloud.Title}: сейчас откроется браузер — войдите в аккаунт и разрешите доступ приложению rclone.");
@@ -186,7 +213,7 @@ internal static class Cli
         Console.WriteLine();
 
         var result = await RcloneConfigurator.RunAsync(rclone, config.RcloneConfigFile, name,
-            Rclone.ConnectArguments(cloud, name, exists, relogin, extra), AskRcloneQuestion, Console.Error.WriteLine,
+            Rclone.ConnectArguments(cloud, name, exists, relogin || !connected, extra), AskRcloneQuestion, Console.Error.WriteLine,
             CancellationToken.None);
 
         Console.WriteLine();
@@ -214,11 +241,10 @@ internal static class Cli
         switch (option.Name)
         {
             case "config_shared_client_id":
-                Console.WriteLine("rclone предупреждает: его общий ключ доступа к Google Диску выводится из эксплуатации");
-                Console.WriteLine("и может перестать работать в 2026 году. Надёжнее создать свой (инструкция:");
-                Console.WriteLine("https://rclone.org/drive/#making-your-own-client-id) и подключить так:");
-                Console.WriteLine("  MyBackup.exe cloud gdrive --client-id <ID клиента>");
-                return Confirm("Всё равно продолжить с общим ключом?") ? "true" : null;
+                Console.WriteLine("Подключение общим ключом rclone. Он выводится из эксплуатации и может перестать работать,");
+                Console.WriteLine("а сменить ключ потом без нового хранилища нельзя: файлы, созданные с одним ключом, с другим не видны.");
+                Console.WriteLine($"Свой ключ: {Rclone.OwnGoogleKeyHelp}");
+                return Confirm("Подключить общим ключом?") ? "true" : null;
 
             case "config_drive_ok":
                 Console.WriteLine(option.Help.Trim());

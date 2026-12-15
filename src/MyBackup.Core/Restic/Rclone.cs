@@ -50,6 +50,24 @@ public static partial class Rclone
 
     public static bool IsValidRemoteName(string name) => RemoteNamePattern().IsMatch(name);
 
+    /// <summary>Инструкция «Свой ключ Google» в README.</summary>
+    public const string OwnGoogleKeyHelp = "https://github.com/KSV83UA/MyBackup#свой-ключ-google";
+
+    /// <summary>
+    /// «NOTICE: Config file "…\rclone.conf" not found - using defaults»: rclone пишет это, пока файла настроек нет
+    /// (первое подключение облака, места FTP/SFTP) — не ошибка и не причина ошибки.
+    /// </summary>
+    public static bool IsNoConfigNotice(string line) =>
+        line.Contains("NOTICE: Config file", StringComparison.Ordinal) && line.Contains("not found", StringComparison.Ordinal);
+
+    /// <summary>ID клиента Google: 123456-abc….apps.googleusercontent.com — чтобы не перепутать с секретом.</summary>
+    public static bool LooksLikeGoogleClientId(string id)
+    {
+        id = id.Trim();
+        return id.EndsWith(".apps.googleusercontent.com", StringComparison.OrdinalIgnoreCase)
+               && id.Length > ".apps.googleusercontent.com".Length && !id.Any(char.IsWhiteSpace);
+    }
+
     /// <summary>Папка в облаке: MyBackup/название сервера — несколько серверов в одном облаке не смешиваются.</summary>
     public static string DefaultFolder(string serverName) => "MyBackup/" + serverName;
 

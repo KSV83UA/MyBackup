@@ -116,7 +116,10 @@ public static class RcloneConfigurator
                 psi.Environment.Remove(key);
             psi.Environment["RCLONE_CONFIG"] = configFile;
 
-            var code = await ProcessRunner.RunAsync(psi, l => stdout.AppendLine(l), log, ct).ConfigureAwait(false);
+            var code = await ProcessRunner.RunAsync(psi, l => stdout.AppendLine(l), l =>
+            {
+                if (!Rclone.IsNoConfigNotice(l)) log(l); // первое подключение: файла настроек ещё нет — это нормально
+            }, ct).ConfigureAwait(false);
             var question = Parse(stdout.ToString());
             if (question is null) return new RcloneConfigResult(false, $"rclone завершился с кодом {code} без ответа", driveUrl);
 

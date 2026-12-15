@@ -70,12 +70,12 @@ public sealed class RcloneConfiguratorIntegrationTests : IDisposable
 
     public void Dispose() => Directory.Delete(_dir, true);
 
-    private Task<RcloneConfigResult> Run(string remote, IReadOnlyList<string> command, List<string> asked) =>
+    private Task<RcloneConfigResult> Run(string remote, IReadOnlyList<string> command, List<string> asked, List<string>? log = null) =>
         RcloneConfigurator.RunAsync(TestPaths.Rclone, Conf, remote, command, o =>
         {
             asked.Add(o.Name);
             return null;
-        }, _ => { }, CancellationToken.None);
+        }, l => log?.Add(l), CancellationToken.None);
 
     [Fact]
     public async Task SimpleRemoteCompletes()
@@ -109,9 +109,32 @@ public sealed class RcloneConfiguratorIntegrationTests : IDisposable
     public async Task GoogleSharedClientIdIsLeftToUser()
     {
         var asked = new List<string>();
-        var r = await Run("gd", Rclone.ConnectArguments(Rclone.FindCloud("gdrive")!, "gd", exists: false), asked);
+        var log = new List<string>();
+        var r = await Run("gd", Rclone.ConnectArguments(Rclone.FindCloud("gdrive")!, "gd", exists: false), asked, log);
 
         Assert.False(r.Success); // пользователь (тест) не ответил — настройка прервана, браузер не открывался
         Assert.Equal(["config_shared_client_id"], asked);
+        // rclone.conf ещё не было — служебное «Config file … not found» человеку не показываем.
+        Assert.DoesNotContain(log, Rclone.IsNoConfigNotice);
+        // Прерванная настройка оставляет [gd] без токена — поэтому cloud gdrive смотрит на токен, а не на имя.
+        Assert.Contains(Rclone.ListRemotes(Conf), x => x.Name == "gd");
+        Assert.Null(Rclone.RemoteOption(Conf, "gd", "token"));
+    }
+
+    [Theory]
+    [InlineData("123456789012-abcdefghijklmnop.apps.googleusercontent.com", true)]
+    [InlineData("  123-x.apps.googleusercontent.com  ", true)]
+    [InlineData("GOCSPX-secretvalue", false)] // секрет вместо ID
+    [InlineData(".apps.googleusercontent.com", false)]
+    [InlineData("123 456.apps.googleusercontent.com", false)]
+    [InlineData("", false)]
+    public void GoogleClientIdIsRecognized(string id, bool expected) => Assert.Equal(expected, Rclone.LooksLikeGoogleClientId(id));
+
+    [Fact]
+    public void MissingConfigNoticeIsRecognized()
+    {
+        Assert.True(Rclone.IsNoConfigNotice(@"2026/12/14 13:12:04 NOTICE: Config file ""C:\\ProgramData\\MyBackup\\rclone.conf"" not found - using defaults"));
+        Assert.False(Rclone.IsNoConfigNotice("2026/12/14 13:12:05 NOTICE: Make sure your Redirect URL is set to \"http://127.0.0.1:53682/\""));
+        Assert.False(Rclone.IsNoConfigNotice("ERROR : config file not found"));
     }
 }

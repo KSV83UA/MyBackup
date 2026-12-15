@@ -120,6 +120,11 @@ internal static class RestoreMode
                 Console.WriteLine("Если на сервере Google Диск подключали своим ключом (MyBackup.exe cloud gdrive --client-id),");
                 Console.WriteLine("введите ID клиента — без него копий не будет видно. Иначе просто нажмите Enter.");
                 clientId = Ask("ID клиента: ");
+                while (!string.IsNullOrWhiteSpace(clientId) && !Rclone.LooksLikeGoogleClientId(clientId))
+                {
+                    Console.WriteLine("Это не ID клиента: он заканчивается на .apps.googleusercontent.com (секрет спросим отдельно).");
+                    clientId = Ask("ID клиента: ");
+                }
             }
 
             if (!string.IsNullOrWhiteSpace(clientId))
