@@ -1,4 +1,5 @@
-// Настройки MyBackup. Положите файл в %ProgramData%\MyBackup\config.json.
+// Настройки MyBackup: %ProgramData%\MyBackup\config.json. Установщик копирует этот файл туда как начальные
+// настройки, поэтому все примеры ниже закомментированы. Удобнее заполнять всё в веб-интерфейсе: http://127.0.0.1:8480
 // Пароли и токены лучше хранить зашифрованными: MyBackup.exe protect "секрет" → "dpapi:...".
 {
   // Название сервера: в Telegram, в снимках и папка в облаке (MyBackup/название); по умолчанию — имя компьютера.
@@ -6,12 +7,16 @@
   // "serverName": "RDP-1C",
 
   "restic": {
-    // Офис или VPS с rest-server --append-only (рекомендуется):
-    "repository": "rest:https://backup.example.ru:8000/rdp-1c/",
-    // S3:      "s3:https://s3.example.ru/bucket/rdp-1c"  (ключи — в environment ниже)
-    // SFTP:    "sftp:backup@host:/srv/restic/rdp-1c"
-    // Диск/NAS: "D:\\restic-repo" или "\\\\nas\\backup\\rdp-1c"
-    "password": "dpapi:ЗАМЕНИТЕ",
+    // Адрес хранилища, например:
+    //   офис или VPS с rest-server --append-only (рекомендуется): "rest:https://backup.example.ru:8000/rdp-1c/"
+    //   Google Диск или OneDrive (сначала MyBackup.exe cloud gdrive или cloud onedrive): "rclone:gdrive:MyBackup/RDP-1C"
+    //   S3:       "s3:https://s3.example.ru/bucket/rdp-1c"  (ключи — в environment ниже)
+    //   SFTP:     "sftp:backup@host:/srv/restic/rdp-1c"
+    //   диск/NAS: "D:\\restic-repo" или "\\\\nas\\backup\\rdp-1c"
+    "repository": "",
+    // Пароль хранилища шифрует все копии: без него их не восстановить. Храните его отдельно от сервера
+    // (памятка «Настройки → На случай аварии» в веб-интерфейсе).
+    "password": "",
     "environment": {
       // "AWS_ACCESS_KEY_ID": "dpapi:...",
       // "AWS_SECRET_ACCESS_KEY": "dpapi:..."
@@ -57,11 +62,13 @@
   // Базы 1С ищутся в списках баз пользователей (ibases.v8i), рядом с уже копируемыми базами и в folders.
   "watch": {
     "enabled": true,
-    "folders": [ "D:\\1C" ],
+    // Ещё папки, где искать базы 1С, например: [ "D:\\1C" ]
+    "folders": [],
     // Экземпляры MS SQL на этом сервере проверяются, даже если источника SQL нет.
     "localSql": true,
-    // Не напоминать: папка базы 1С (или папка со всеми такими базами), "sql:сервер/база", "pg:сервер:порт/база".
-    "ignore": [ "D:\\1C\\Демо", "sql:./ReportServer" ]
+    // Не напоминать: папка базы 1С (или папка со всеми такими базами), "sql:сервер/база", "pg:сервер:порт/база",
+    // например: [ "D:\\1C\\Демо", "sql:./ReportServer" ]
+    "ignore": []
   },
 
   // Места для копий обычными файлами (необязательно) — дополнение к restic, без шифрования.
@@ -70,35 +77,37 @@
   //   { "name": "FTP", "type": "ftp", "host": "ftp.example.ru", "user": "backup", "password": "dpapi:...", "path": "/backup" }
   // ],
 
+  // Задачи удобнее создавать в веб-интерфейсе: «Задачи → Создать задачу». Пример задачи — чтобы включить его здесь,
+  // уберите «// » в начале строк внутри "jobs" и поменяйте пути на свои.
   "jobs": [
-    {
-      "name": "nightly",
-      "schedule": "0 1 * * *",
-      // Сколько времени после старта можно докачивать при обрывах.
-      "maxDuration": "06:00:00",
-      "sources": [
-        { "type": "fileBase1C", "name": "Бухгалтерия", "path": "D:\\1C\\Buh" },
-        { "type": "fileBase1C", "name": "ЗУП", "path": "D:\\1C\\ZUP" },
-
-        { "type": "msSql", "connectionString": "Server=.;Integrated Security=true;TrustServerCertificate=true",
-          "databases": [ "*" ], "excludeDatabases": [ "test" ] },
-
-        // { "type": "postgreSql", "pgDumpPath": "C:\\Program Files\\PostgreSQL\\16\\bin\\pg_dump.exe",
-        //   "user": "postgres", "password": "dpapi:...", "databases": [ "*" ] },
-
-        { "type": "userProfiles", "excludeUsers": [ "Administrator", "Администратор" ] },
-
-        { "type": "paths", "name": "Обмен", "paths": [ "D:\\Exchange", "D:\\Scans" ], "exclude": [ "*.tmp", "*.log" ] },
-
-        { "type": "oneCService" }
-      ],
-      // Для append-only хранилища очистка выполняется на стороне хранилища, здесь — false.
-      "retention": { "applyFromClient": false, "keepDaily": 7, "keepWeekly": 4, "keepMonthly": 12 }
-      // Копия каждого источника обычными файлами (.bak, .dt, zip папок и баз 1С) в место «NAS»:
-      // , "copy": { "place": "NAS", "keepDays": 7 }
-    }
-    // Задача «Синхронизация папки» (без restic): выгрузки SQL на NAS, в папке 3 дня, на NAS 30:
-    // , { "name": "sql-nas", "schedule": "0 23 * * *",
-    //     "sync": { "source": "D:\\SQLBackup", "place": "NAS", "mode": "copy", "sourceKeepDays": 3, "targetKeepDays": 30 } }
+    // {
+    //   "name": "Ночная",
+    //   "schedule": "0 1 * * *",
+    //   // Сколько времени после старта можно докачивать при обрывах.
+    //   "maxDuration": "06:00:00",
+    //   "sources": [
+    //     { "type": "fileBase1C", "name": "Бухгалтерия", "path": "D:\\1C\\Buh" },
+    //     { "type": "fileBase1C", "name": "ЗУП", "path": "D:\\1C\\ZUP" },
+    //
+    //     { "type": "msSql", "connectionString": "Server=.;Integrated Security=true;TrustServerCertificate=true",
+    //       "databases": [ "*" ], "excludeDatabases": [ "test" ] },
+    //
+    //     // { "type": "postgreSql", "pgDumpPath": "C:\\Program Files\\PostgreSQL\\16\\bin\\pg_dump.exe",
+    //     //   "user": "postgres", "password": "dpapi:...", "databases": [ "*" ] },
+    //
+    //     { "type": "userProfiles", "excludeUsers": [ "Administrator", "Администратор" ] },
+    //
+    //     { "type": "paths", "name": "Обмен", "paths": [ "D:\\Exchange", "D:\\Scans" ], "exclude": [ "*.tmp", "*.log" ] },
+    //
+    //     { "type": "oneCService" }
+    //   ],
+    //   // Для append-only хранилища очистка выполняется на стороне хранилища, здесь — false.
+    //   "retention": { "applyFromClient": false, "keepDaily": 7, "keepWeekly": 4, "keepMonthly": 12 }
+    //   // Копия каждого источника обычными файлами (.bak, .dt, zip папок и баз 1С) в место «NAS»:
+    //   // , "copy": { "place": "NAS", "keepDays": 7 }
+    // }
+    // // Задача «Синхронизация папки» (без restic): выгрузки SQL на NAS, в папке 3 дня, на NAS 30:
+    // // , { "name": "sql-nas", "schedule": "0 23 * * *",
+    // //     "sync": { "source": "D:\\SQLBackup", "place": "NAS", "mode": "copy", "sourceKeepDays": 3, "targetKeepDays": 30 } }
   ]
 }

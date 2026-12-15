@@ -100,9 +100,10 @@ public class ConfigMaskingTests
     [Fact]
     public void PlaceholderFromExampleIsShownAsNotSet()
     {
-        // Свежие настройки из примера: вместо пароля — заготовка «dpapi:ЗАМЕНИТЕ»
+        // Настройки из примера до 0.2.13: вместо пароля — заготовка «dpapi:ЗАМЕНИТЕ»
         // (в примерах до 0.2.7 — и вместо токена Telegram).
-        var current = ConfigLoader.Load(Path.Combine(TestPaths.RepoRoot, "src", "MyBackup.Service", "config.example.json"));
+        var current = ConfigLoader.Load(TestPaths.ExampleConfig);
+        current.Restic.Password = "dpapi:ЗАМЕНИТЕ";
         current.Telegram.BotToken = "dpapi:ЗАМЕНИТЕ";
         var client = ConfigMasking.ForClient(current);
         Assert.Equal("", client.Restic.Password); // а не «задан»
@@ -192,7 +193,7 @@ public class ConfigStoreTests : IDisposable
     [Fact]
     public void ExampleConfigSurvivesRoundTrip()
     {
-        var example = ConfigLoader.Load(Path.Combine(TestPaths.RepoRoot, "src", "MyBackup.Service", "config.example.json"));
+        var example = ConfigLoader.Parse(TestPaths.ExampleConfigWithJob()); // с примером задачи из комментариев
         var json = ConfigLoader.Serialize(example);
         Assert.Equal(json, ConfigLoader.Serialize(ConfigLoader.Parse(json)));
         Assert.Contains("\"type\": \"fileBase1C\"", json);

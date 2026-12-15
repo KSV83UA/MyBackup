@@ -385,6 +385,7 @@ internal static class Cli
         Console.WriteLine($"Настройки: {path}");
         foreach (var e in errors) Console.WriteLine("  ✗ " + e);
         if (errors.Count == 0) Console.WriteLine("  ✓ ошибок нет");
+        if (config.Jobs.Count == 0) Console.WriteLine("  ! задач пока нет — создайте в веб-интерфейсе: «Задачи → Создать задачу»");
 
         // Места для копий обычными файлами: записать, найти и удалить проверочный файл.
         var placesOk = true;

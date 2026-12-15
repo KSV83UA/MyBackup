@@ -100,8 +100,6 @@ public static class ConfigLoader
         if (c.Jobs.Count == 0 || c.Jobs.Any(j => !j.IsSync)) ValidateRestic(c, errors);
         ValidatePlaces(c, errors);
 
-        if (c.Jobs.Count == 0) errors.Add("jobs: нет ни одной задачи");
-
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var job in c.Jobs)
         {

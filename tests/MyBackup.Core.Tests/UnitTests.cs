@@ -176,23 +176,38 @@ public class SecretsTests
 public class ConfigLoaderTests
 {
     [Fact]
-    public void ExampleConfigIsValidExceptPlaceholders()
+    public void ExampleConfigHasNoMadeUpValues()
     {
-        var config = ConfigLoader.Load(Path.Combine(TestPaths.RepoRoot, "src", "MyBackup.Service", "config.example.json"));
-        // Ошибка только в месте «ЗАМЕНИТЕ»: пароль хранилища вводится на сервере. Telegram без токена — не ошибка.
-        Assert.All(ConfigLoader.Validate(config), e => Assert.StartsWith("restic.password:", e));
+        // Установщик кладёт пример как начальные настройки — в нём нет выдуманных путей, задач и адресов.
+        var config = ConfigLoader.Load(TestPaths.ExampleConfig);
+        Assert.Equal(["restic.repository: не указан адрес хранилища", "restic.password: не указан пароль хранилища"],
+            ConfigLoader.Validate(config));
+        Assert.Empty(config.Jobs); // без задач — не ошибка: в веб-интерфейсе «Задач пока нет» и «Создать задачу»
+        Assert.Empty(config.Places);
+        Assert.Empty(config.Watch.Folders);
+        Assert.Empty(config.Watch.Ignore);
+        Assert.True(config.Watch.Enabled);
         Assert.False(ConfigLoader.TelegramConfigured(config));
         Assert.Empty(config.Telegram.AllowedChatIds); // без выдуманного chat_id, куда бот слал бы отчёты
         Assert.Equal(["http://127.0.0.1:8480"], config.Web.Urls);
-
-        var sources = config.Jobs.Single().Sources;
-        Assert.Contains(sources, s => s is FileBase1CSourceConfig { Name: "Бухгалтерия" });
-        Assert.Contains(sources, s => s is MsSqlSourceConfig m && m.Databases.Contains("*"));
-        Assert.Contains(sources, s => s is UserProfilesSourceConfig);
-        Assert.Contains(sources, s => s is PathsSourceConfig { Paths.Count: 2 });
-        Assert.Contains(sources, s => s is OneCServiceSourceConfig);
         Assert.Equal(1024, config.Bandwidth.WorkHoursUploadLimitKiB);
-        Assert.Equal(TimeSpan.FromHours(6), config.Jobs[0].MaxDuration);
+    }
+
+    [Fact]
+    public void ExampleJobInCommentsIsValid()
+    {
+        // Пример задачи в комментариях — рабочий: убрали «// » — получилась правильная задача.
+        var config = ConfigLoader.Parse(TestPaths.ExampleConfigWithJob());
+        var job = Assert.Single(config.Jobs);
+        Assert.Equal("Ночная", job.Name);
+        Assert.Equal(TimeSpan.FromHours(6), job.MaxDuration);
+        Assert.Contains(job.Sources, s => s is FileBase1CSourceConfig { Name: "Бухгалтерия" });
+        Assert.Contains(job.Sources, s => s is MsSqlSourceConfig m && m.Databases.Contains("*"));
+        Assert.Contains(job.Sources, s => s is UserProfilesSourceConfig);
+        Assert.Contains(job.Sources, s => s is PathsSourceConfig { Paths.Count: 2 });
+        Assert.Contains(job.Sources, s => s is OneCServiceSourceConfig);
+        Assert.DoesNotContain(job.Sources, s => s is PostgreSqlSourceConfig); // PostgreSQL — пример внутри примера
+        Assert.All(ConfigLoader.Validate(config), e => Assert.StartsWith("restic.", e));
     }
 
     [Fact]
@@ -311,6 +326,18 @@ public class BotCommandsTests
 internal static class TestPaths
 {
     public static string RepoRoot { get; } = FindRoot();
+
+    public static string ExampleConfig => Path.Combine(RepoRoot, "src", "MyBackup.Service", "config.example.json");
+
+    /// <summary>Пример настроек с включённым примером задачи: внутри "jobs" убрано по одному «// » в начале строк.</summary>
+    public static string ExampleConfigWithJob()
+    {
+        var lines = File.ReadAllLines(ExampleConfig);
+        var start = Array.FindIndex(lines, l => l.TrimStart().StartsWith("\"jobs\": [", StringComparison.Ordinal));
+        var end = Array.FindIndex(lines, start + 1, l => l.TrimEnd() == "  ]");
+        for (var i = start + 1; i < end; i++) lines[i] = System.Text.RegularExpressions.Regex.Replace(lines[i], @"^(\s*)// ?", "$1");
+        return string.Join("\n", lines);
+    }
 
     private static string FindRoot()
     {
